@@ -1,66 +1,38 @@
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
+import pandas as pd
 import pytest_cases
 import xarray as xr
 from imod import mf6, msw
 from numpy import nan
 
-from .common import create_wells, get_times, grid_sizes
+from .common import (
+    create_single_well,
+    get_extendet_times,
+    get_times,
+    grid_sizes,
+    grid_sizes_perched,
+)
 
 
-def make_msw_model(idomain: xr.DataArray) -> msw.MetaSwapModel:
-    times = get_times()
-    unsaturated_database = "./unsat_database"
-
-    x, y, layer, dx, dy, dz = grid_sizes()
-    subunit = [0, 1]
-
-    nrow = len(y)
-    ncol = len(x)
-
-    top = 0.0
-    bottom = top - xr.DataArray(np.cumsum(dz), coords={"layer": layer}, dims="layer")
-
-    # fmt: off
-    relative_area = xr.DataArray(
-        np.array(
-            [
-                [[0.5, 0.5, 0.5, 0.5, 0.5],
-                 [nan, nan, nan, nan, nan],
-                 [1.0, 1.0, 1.0, 1.0, 1.0]],
-
-                [[0.5, 0.5, 0.5, 0.5, 0.5],
-                 [1.0, 1.0, 1.0, 1.0, 1.0],
-                 [nan, nan, nan, nan, nan]],
-            ]
-        ),
-        dims=("subunit", "y", "x"),
-        coords={"subunit": subunit, "y": y, "x": x, "dx": dx, "dy": dy}
-    )
-
-    area = relative_area * dx * -dy
-
-    active = xr.DataArray(
-        np.array(
-            [[False, True, True, True, True],
-             [False, True, True, True, True],
-             [False, True, True, True, True]]),
-        dims=("y", "x"),
-        coords={"y": y, "x": x}
-    )
-
-    # Clip off 
-    modflow_active = idomain.sel(layer=1, drop=True).astype(bool)
-
-    area = area.where(modflow_active)
-    active = active & modflow_active
-
+def metaswap_model(
+    times: list[pd.date_range],
+    area: xr.DataArray,
+    active: xr.DataArray,
+    dis: mf6.StructuredDiscretization,
+    unsaturated_database: str,
+    abstraction_type: Literal["groundwater", "surfacewater"] = "surfacewater",
+) -> msw.MetaSwapModel:
     # fmt: on
     msw_grid = xr.ones_like(active, dtype=float)
 
-    precipitation = msw_grid.expand_dims(time=times[:-1])
-    evapotranspiration = msw_grid.expand_dims(time=times[:-1]) * 10.0
+    precipitation = msw_grid.expand_dims(time=times)
+    evapotranspiration = msw_grid.expand_dims(time=times) * 10.0
+    if "layer" in msw_grid.coords:
+        precipitation = precipitation.drop_vars("layer")
+        evapotranspiration = evapotranspiration.drop_vars("layer")
 
     # Vegetation
     day_of_year = np.arange(1, 367)
@@ -96,21 +68,13 @@ def make_msw_model(idomain: xr.DataArray) -> msw.MetaSwapModel:
     )
     lu = xr.ones_like(vegetation_index_da, dtype=float)
 
-    # Well
-    well = create_wells(nrow, ncol, idomain)
-
-    # Modflow 6
-    idomain = xr.full_like(msw_grid, 1, dtype=int).expand_dims(layer=layer)
-
-    dis = mf6.StructuredDiscretization(idomain=idomain, top=top, bottom=bottom)
-
     # Initiate model
     msw_model = msw.MetaSwapModel(unsaturated_database=unsaturated_database)
     msw_model["grid"] = msw.GridData(
         area,
         xr.full_like(area, 1, dtype=int),
         xr.full_like(area, 1.0, dtype=float),
-        xr.full_like(active, 1.0, dtype=float),
+        xr.full_like(active, dis["top"], dtype=float),  # surfrace level
         xr.full_like(active, 1, dtype=int),
         active,
     )
@@ -123,11 +87,20 @@ def make_msw_model(idomain: xr.DataArray) -> msw.MetaSwapModel:
     msw_model["mapping_evt"] = msw.EvapotranspirationMapping(precipitation * 1.5)
 
     # Sprinkling
-    msw_model["sprinkling"] = msw.Sprinkling(
-        max_abstraction_groundwater=xr.full_like(msw_grid, 100.0),
-        max_abstraction_surfacewater=xr.full_like(msw_grid, 100.0),
-        well=well,
-    )
+    abstraction_grid = xr.full_like(area, 0.02 * (20 * 20))  # 20 mm/d
+    zero_grid = xr.full_like(area, 0.0)
+    if abstraction_type == "groundwater":
+        msw_model["sprinkling"] = msw.SprinklingGrid(
+            max_abstraction_groundwater=abstraction_grid,
+            max_abstraction_surfacewater=zero_grid,
+        )
+    elif abstraction_type == "surfacewater":
+        msw_model["sprinkling"] = msw.SprinklingGrid(
+            max_abstraction_groundwater=zero_grid,
+            max_abstraction_surfacewater=abstraction_grid,
+        )
+    else:
+        raise ValueError(f"Invalid abstraction_type: {abstraction_type}")
 
     # Ponding
     msw_model["ponding"] = msw.Ponding(
@@ -147,8 +120,8 @@ def make_msw_model(idomain: xr.DataArray) -> msw.MetaSwapModel:
     # Infiltration
     msw_model["infiltration"] = msw.Infiltration(
         infiltration_capacity=xr.full_like(area, 1.0),
-        downward_resistance=xr.full_like(msw_grid, -9999.0),
-        upward_resistance=xr.full_like(msw_grid, -9999.0),
+        downward_resistance=xr.full_like(area, -9999.0),
+        upward_resistance=xr.full_like(area, -9999.0),
         bottom_resistance=xr.full_like(msw_grid, -9999.0),
         extra_storage_coefficient=xr.full_like(msw_grid, 0.1),
     )
@@ -190,14 +163,93 @@ def make_msw_model(idomain: xr.DataArray) -> msw.MetaSwapModel:
     )
 
     # Metaswap Mappings
-    msw_model["mod2svat"] = msw.CouplerMapping(modflow_dis=dis, well=well)
+    msw_model["mod2svat"] = msw.CouplerMapping()
 
     # Output Control
     msw_model["oc_idf"] = msw.IdfMapping(area, -9999.0)
     msw_model["oc_var"] = msw.VariableOutputControl()
-    msw_model["oc_time"] = msw.TimeOutputControl(time=times)
+    msw_model["oc_time"] = msw.TimeOutputControl(time=times + pd.Timedelta(days=1))
 
     return msw_model
+
+
+def make_msw_model_free(
+    idomain: xr.DataArray, grid: callable = grid_sizes
+) -> msw.MetaSwapModel:
+    times = get_extendet_times()
+    unsaturated_database = "./unsat_database"
+
+    x, y, layer, dx, dy, dz = grid()
+
+    top = 0.0
+    bottom = top - xr.DataArray(np.cumsum(dz), coords={"layer": layer}, dims="layer")
+
+    active = idomain.isel(layer=0, drop=True) > 0
+
+    area1 = (
+        xr.ones_like(idomain, dtype=np.float64).sel(layer=1, drop=True) * dx * -dy
+    ).expand_dims(dim={"subunit": np.array([0])})
+    area2 = (
+        xr.full_like(idomain, fill_value=nan, dtype=np.float64)
+        .sel(layer=1, drop=True)
+        .expand_dims(dim={"subunit": np.array([1])})
+    )
+    area = xr.concat([area1, area2], dim="subunit").where(active)
+
+    dis = mf6.StructuredDiscretization(idomain=idomain, top=top, bottom=bottom)
+
+    return metaswap_model(times, area, active, dis, unsaturated_database)
+
+
+def make_msw_model(
+    idomain: xr.DataArray, abstraction_type: Literal["groundwater", "surfacewater"]
+) -> msw.MetaSwapModel:
+    times = get_times()
+    unsaturated_database = "./unsat_database"
+
+    x, y, layer, dx, dy, dz = grid_sizes()
+    subunit = [0, 1]
+
+    top = 0.0
+    bottom = top - xr.DataArray(np.cumsum(dz), coords={"layer": layer}, dims="layer")
+
+    # fmt: off
+    relative_area = xr.DataArray(
+        np.array(
+            [
+                [[0.5, 0.5, 0.5, 0.5, 0.5],
+                 [nan, nan, nan, nan, nan],
+                 [1.0, 1.0, 1.0, 1.0, 1.0]],
+
+                [[0.5, 0.5, 0.5, 0.5, 0.5],
+                 [1.0, 1.0, 1.0, 1.0, 1.0],
+                 [nan, nan, nan, nan, nan]],
+            ]
+        ),
+        dims=("subunit", "y", "x"),
+        coords={"subunit": subunit, "y": y, "x": x, "dx": dx, "dy": dy}
+    )
+
+    area = relative_area * dx * -dy
+
+    active = xr.DataArray(
+        np.array(
+            [[False, True, True, True, True],
+             [False, True, True, True, True],
+             [False, True, True, True, True]]),
+        dims=("y", "x"),
+        coords={"y": y, "x": x}
+    )
+
+    # Clip off 
+    modflow_active = idomain.sel(layer=1, drop=True).astype(bool)
+
+    area = area.where(modflow_active)
+    active = active & modflow_active
+
+    dis = mf6.StructuredDiscretization(idomain=idomain, top=top, bottom=bottom)
+
+    return metaswap_model(times,area,active,dis,unsaturated_database, abstraction_type=abstraction_type)
 
 
 @pytest_cases.fixture(scope="function")
@@ -205,11 +257,42 @@ def prepared_msw_model(
     active_idomain: xr.DataArray,
     metaswap_lookup_table: Path,
 ) -> msw.MetaSwapModel:
-    msw_model = make_msw_model(active_idomain)
+    msw_model = make_msw_model(active_idomain, abstraction_type="groundwater")
     # Override unsat_svat_path with path from environment
-    msw_model.simulation_settings[
-        "unsa_svat_path"
-    ] = msw_model._render_unsaturated_database_path(metaswap_lookup_table)
+    msw_model.simulation_settings["unsa_svat_path"] = metaswap_lookup_table
+
+    return msw_model
+
+
+@pytest_cases.fixture(scope="function")
+def prepared_msw_model_sprinkling_points(
+    active_idomain: xr.DataArray,
+    metaswap_lookup_table: Path,
+) -> msw.MetaSwapModel:
+    msw_model = make_msw_model(active_idomain, abstraction_type="groundwater")
+    # Override unsat_svat_path with path from environment
+    msw_model.simulation_settings["unsa_svat_path"] = metaswap_lookup_table
+
+    # Create a single well, just like in
+    well = create_single_well(active_idomain)
+    x_p = well.dataset["x"].to_numpy()
+    y_p = well.dataset["y"].to_numpy()
+    layer_p = well.dataset["layer"].to_numpy()
+
+    sprinkling_active = active_idomain.sel(layer=1, drop=True).where(
+        msw_model["grid"]["active"], 0
+    )
+    art_grid = sprinkling_active.expand_dims(subunit=[0, 1])
+
+    # Replace the sprinkling package with SprinklingPoints instance.
+    msw_model["sprinkling"] = msw.SprinklingPoints(
+        art_grid=art_grid,
+        x_p=x_p,
+        y_p=y_p,
+        layer_p=layer_p,
+        id_sprinkling_p=[1],
+        capacity_p=[8.0],
+    )
 
     return msw_model
 
@@ -219,10 +302,64 @@ def prepared_msw_model_inactive(
     inactive_idomain: xr.DataArray,
     metaswap_lookup_table: Path,
 ) -> msw.MetaSwapModel:
-    msw_model = make_msw_model(inactive_idomain)
+    msw_model = make_msw_model(inactive_idomain, abstraction_type="groundwater")
     # Override unsat_svat_path with path from environment
-    msw_model.simulation_settings[
-        "unsa_svat_path"
-    ] = msw_model._render_unsaturated_database_path(metaswap_lookup_table)
+    msw_model.simulation_settings["unsa_svat_path"] = metaswap_lookup_table
+    return msw_model
+
+
+@pytest_cases.fixture(scope="function")
+def prepared_msw_model_sw_sprinkling(
+    active_idomain: xr.DataArray,
+    metaswap_lookup_table: Path,
+) -> msw.MetaSwapModel:
+    msw_model = make_msw_model(active_idomain, abstraction_type="surfacewater")
+    # Override unsat_svat_path with path from environment
+    msw_model.simulation_settings["unsa_svat_path"] = metaswap_lookup_table
+
+    return msw_model
+
+
+@pytest_cases.fixture(scope="function")
+def prepared_msw_model_newton(
+    partly_inactive_idomain: xr.DataArray,
+    metaswap_lookup_table: Path,
+) -> msw.MetaSwapModel:
+    msw_model = make_msw_model(partly_inactive_idomain, abstraction_type="groundwater")
+    # increase precipitation, zero evaporation
+    msw_model["meteo_grid"].dataset["precipitation"] = (
+        msw_model["meteo_grid"].dataset["precipitation"] * 6.0
+    )
+    msw_model["meteo_grid"].dataset["evapotranspiration"] = (
+        msw_model["meteo_grid"].dataset["evapotranspiration"] * 0.0
+    )
+
+    # Override unsat_svat_path with path from environment
+    msw_model.simulation_settings["unsa_svat_path"] = metaswap_lookup_table
+
+    return msw_model
+
+
+@pytest_cases.fixture(scope="function")
+def prepared_msw_model_newton_perched(
+    partly_inactive_idomain_perched: xr.DataArray,
+    metaswap_lookup_table: Path,
+) -> msw.MetaSwapModel:
+    msw_model = make_msw_model_free(partly_inactive_idomain_perched, grid_sizes_perched)
+    # increase precipitation, zero evaporation
+    msw_model["meteo_grid"].dataset["precipitation"] = (
+        msw_model["meteo_grid"].dataset["precipitation"] * 20.0
+    )
+    pp = msw_model["meteo_grid"].dataset["precipitation"]
+    # pp[120:140, :, :] = pp[120:140, :, :] * 1.0
+    # pp[140:-1, :, :] = pp[140:-1, :, :] * 4.0
+    pp[80:130] = 0.0
+    pp[200:] = 0.0
+    msw_model["meteo_grid"].dataset["evapotranspiration"] = (
+        msw_model["meteo_grid"].dataset["evapotranspiration"] * 0.0
+    )
+
+    # Override unsat_svat_path with path from environment
+    msw_model.simulation_settings["unsa_svat_path"] = metaswap_lookup_table
 
     return msw_model

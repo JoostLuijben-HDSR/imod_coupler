@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
@@ -7,6 +9,26 @@ from typing import Any
 from loguru import logger
 
 from imod_coupler.config import BaseConfig
+
+
+def resolve_path(libname: str) -> str:
+    match sys.platform.lower():
+        case "win32":
+            env_var = "PATH"
+        case "linux" | "linux2" | "darwin":
+            env_var = "LD_LIBRARY_PATH"
+        case _:
+            return libname
+
+    if os.path.isfile(libname):
+        return libname
+    if env_var in os.environ:
+        pathdef: str = os.environ[env_var]
+        for dir in pathdef.split(os.pathsep):
+            full_path = Path(dir) / libname
+            if full_path.is_file():
+                return str(full_path)
+    return libname  # if resolution failed, give it back to the call site
 
 
 class Driver(ABC):
@@ -63,30 +85,36 @@ class Driver(ABC):
 def get_driver(
     config_dict: dict[str, Any], config_dir: Path, base_config: BaseConfig
 ) -> Driver:
-    try:
-        from imod_coupler.drivers.metamod.config import MetaModConfig
-        from imod_coupler.drivers.metamod.metamod import MetaMod
-    except ImportError:
-        pass
-    
-    try:
-        from imod_coupler.drivers.ribamod.config import RibaModConfig
-        from imod_coupler.drivers.ribamod.ribamod import RibaMod
-    except ImportError:
-        pass
+    from imod_coupler.drivers.metamod.config import MetaModConfig
+    from imod_coupler.drivers.metamod.metamod import MetaMod
+    from imod_coupler.drivers.ribametamod.config import RibaMetaModConfig
+    from imod_coupler.drivers.ribametamod.ribametamod import RibaMetaMod
+    from imod_coupler.drivers.ribamod.config import RibaModConfig
+    from imod_coupler.drivers.ribamod.ribamod import RibaMod
+    from imod_coupler.drivers.swapmod.config import SwapModConfig
+    from imod_coupler.drivers.swapmod.swapmod import SwapMod
 
-    try:
-        from imod_coupler.drivers.swapmod.config import SwapModConfig
-        from imod_coupler.drivers.swapmod.swapmod import SwapMod
-    except ImportError:
-        pass
+    # resolve library locations using which
+    for kernel in config_dict["driver"]["kernels"].values():
+        if "dll" in kernel:
+            kernel["dll"] = resolve_path(kernel["dll"])
 
     if base_config.driver_type == "metamod":
         metamod_config = MetaModConfig(config_dir=config_dir, **config_dict["driver"])
+        if base_config.modflow_newton_formulation:
+            raise NotImplementedError(
+                "The MODFLOW Newton formulation is not yet implemented for MetaMod. "
+                "Please set modflow_newton_formulation to false in the config file."
+            )
         return MetaMod(base_config, metamod_config)
     elif base_config.driver_type == "ribamod":
         ribamod_config = RibaModConfig(config_dir=config_dir, **config_dict["driver"])
         return RibaMod(base_config, ribamod_config)
+    elif base_config.driver_type == "ribametamod":
+        ribametamod_config = RibaMetaModConfig(
+            config_dir=config_dir, **config_dict["driver"]
+        )
+        return RibaMetaMod(base_config, ribametamod_config)
     elif base_config.driver_type == "swapmod":
         swapmod_config = SwapModConfig(config_dir=config_dir, **config_dict["driver"])
         return SwapMod(base_config, swapmod_config)

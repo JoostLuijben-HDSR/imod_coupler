@@ -1,8 +1,8 @@
 import abc
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
-import h5netcdf.legacyapi as nc
+import netCDF4 as nc
 import numpy as np
 import tomli
 from numpy.typing import NDArray
@@ -51,7 +51,7 @@ class NetcdfExchangeLogger(AbstractExchange):
             self.initfile(len(exchange))
         loc = np.where(self.timevar[:] == time)
         if np.size(loc) > 0:
-            first = int(loc[0])
+            first = int(loc[0][0])
             self.datavar[first, :] = exchange[:]
         else:
             self.timevar[self.pos] = time
@@ -68,7 +68,7 @@ class ExchangeCollector:
     exchanges: dict[str, AbstractExchange]
     output_dir: Path
 
-    def __init__(self, config: Optional[dict[str, dict[str, Any]]] = None):
+    def __init__(self, config: dict[str, dict[str, Any]] | None = None):
         self.exchanges = {}
 
     @classmethod

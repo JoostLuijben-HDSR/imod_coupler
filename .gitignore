@@ -128,8 +128,11 @@ dmypy.json
 # Pyre type checker
 .pyre/
 
-# Vscode
-.vscode
-
 # Tests
 tests/temp
+report.xml
+user_acceptance_report.xml
+
+.pixi
+.teamcity/.idea/
+.imod_collector/

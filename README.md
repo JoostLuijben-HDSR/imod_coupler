@@ -1,98 +1,148 @@
 # iMOD Coupler
 
-The `imod_coupler` is used to couple hydrological kernels.
-It currently focuses on groundwater and supports coupling between MetaSWAP and Modflow6.
+`imod_coupler` couples hydrological kernels. It currently focuses on groundwater and supports coupling between MetaSWAP, MODFLOW 6, and Ribasim.
 
-It can be installed by running
+It is a command-line application that can be run via:
 
-```
-pip install imod_coupler
-```
-
-Then you can run it as command line app via
-
-```
+```sh
 imodc /path/to/imod_coupler.toml
 ```
 
-In order to receive help for its usage, run
+For usage information, run:
 
-```
+```sh
 imodc --help
 ```
 
-# Issues
+## Issues
 
-Deltares colleagues can find the issue tracker at [Jira](https://issuetracker.deltares.nl/secure/RapidBoard.jspa?rapidView=469&projectKey=IMOD6&view=planning&selectedIssue=IMOD6-840)
+Deltares colleagues can find the issue tracker on [Jira](https://issuetracker.deltares.nl/secure/RapidBoard.jspa?rapidView=469&projectKey=IMOD6&view=planning&selectedIssue=IMOD6-840).
 
-# Contributing
+## Contributing
 
-In order to develop on `imod_coupler` locally, please follow the following steps:
+### Setting up your machine
 
-- Download and install [miniconda](https://docs.conda.io/en/latest/miniconda.html).
+To develop `imod_coupler` locally:
 
-- Initialize `conda` by running the following in the `Miniconda prompt`:
+1. Download and install [pixi](https://pixi.sh).
+2. Clone the repository and navigate to the project root.
+3. Create the development environment:
 
+   ```sh
+   pixi install -e dev
+   ```
+
+4. Setup the test dependencies:
+
+   ```sh
+   pixi run -e dev setup-test-dependencies
+   ```
+
+   This command:
+   - Downloads the kernel dependencies (MetaSWAP, MODFLOW 6 & Ribasim) and the [regression imod_coupler](https://github.com/Deltares/imod_coupler/releases)
+   - Downloads the [MetaSWAP lookup table](https://s3.deltares.nl/metaswap/db/LHM2016_v01vrz/)
+   - Generates a `.env` file in the project root with environment variables pointing to the downloaded binaries in the `.pixi` folder
+
+5. Run the tests:
+
+   ```sh
+   pixi run -e dev tests
+   ```
+
+6. Lint the codebase:
+
+   ```sh
+   pixi run -e dev lint
+   ```
+
+> **Tip:** When developing with Visual Studio Code, open the project via `open-vscode.bat` to launch a new window with the correct environment variables set.
+
+### Running acceptance tests
+
+The user acceptance tests currently use [the LHM model](https://nhi.nu/modellen/lhm/). More models may be added in the future. These tests can only be run locally on Windows.
+
+1. Pull the data from the Minio/DVC remote:
+
+   ```sh
+   pixi run -e user-acceptance fetch_lhm
+   ```
+
+   This unpacks the LHM model data and the MetaSWAP database required for the tests.
+
+2. Run the user acceptance tests:
+
+   ```sh
+   pixi run -e user-acceptance user_acceptance_test
+   ```
+
+   The tests take approximately 60 minutes to complete.
+
+### DVC
+
+Various versions of test data are tracked using DVC, which allows different data versions to exist across branches. The storage bucket is read-only for the public. To push new or updated data, contact one of the project maintainers.
+
+### Debugging
+
+When debugging unit tests in Visual Studio Code using the Test Explorer, you may encounter issues because MODFLOW 6 and MetaSWAP can behave unpredictably when initialized and finalized multiple times in the same process.
+
+This does not occur when running (not debugging) unit tests, because a conditional check determines whether to call `subprocess.run()` or stay within the main thread. See the `run_coupler_function` fixture for details.
+
+### Troubleshooting
+
+If you encounter errors after pulling the latest changes, your pip dependencies may be outdated. Update them by running:
+
+```sh
+pixi run update-git-dependencies
 ```
-conda init
-```
 
-- Depending on your company settings, you might also have to run the following in a Powershell terminal as administrator:
+### Creating a release
 
-```
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned
-```
+1. Update the version number in `imod-coupler/__init__.py`.
 
-- Create the environment by executing the following in your terminal:
+2. Update the version number in `pre-processing/primod/__init__.py`.
 
-```
-conda env create --file=environment.yml
-```
+3. Add all notable changes to the `[Unreleased]` section in [CHANGELOG.md](CHANGELOG.md), using the existing subsections (Added, Fixed, Changed, Removed).
 
-- Activate the environment
+4. In CHANGELOG.md, rename `## [Unreleased]` to `## [vYYYY.MM.X]` and add a fresh empty `## [Unreleased]` section above it:
 
-```
-conda activate imod_coupler
-```
+   ```markdown
+   ## [Unreleased]
 
-- Install `imod_coupler` by executing (this will also put the executable `imodc` in your `PATH`):
+   ### Added
 
-```
-pip install --editable .
-```
+   ### Fixed
 
-- With your Deltares credentials download
-    - the [latest imod_collector](https://dpcbuild.deltares.nl/buildConfiguration/iMOD6_IMOD6collectorDaily_ReleaseX64?branch=%3Cdefault%3E&mode=builds), and 
-    - the [regression imod_collector](https://dpcbuild.deltares.nl/buildConfiguration/iMOD6_IMOD6collectorDaily_ReleaseX64?branch=%3Cdefault%3E&mode=builds&tag=regression).
+   ### Changed
 
-- Unpack the two zip files in a path of your choice and name the latest `imod_collector_devel` and the regression `imod_collector_regression`.
+   ### Removed
 
-- Check out the MetaSWAP lookup table with your Deltares credentials which resides at `https://repos.deltares.nl/repos/DSCTestbench/trunk/cases/e150_metaswap/f00_common/c00_common/LHM2016_v01vrz`
+   ## [vYYYY.MM.X]
+   ...
+   ```
 
- - To run the tests it is advisable to have a `.env` file at the root of the project directory instead of modifying global environment variables. 
- The content of `.env` would then look similar to this with the variables `IMOD_COLLECTOR_DEVEL`, `IMOD_COLLECTOR_REGRESSION` and `METASWAP_LOOKUP_TABLE` adjusted to your local machine:
+   You can verify the notes that will be used for the release with:
 
-```bash
-IMOD_COLLECTOR_DEVEL='D:\checkouts\imod_collector_devel'
-IMOD_COLLECTOR_REGRESSION='D:\checkouts\imod_collector_regression'
-METASWAP_LOOKUP_TABLE='D:\checkouts\DSCtestbench\cases\e150_metaswap\f00_common\c00_common\LHM2016_v01vrz'
+   ```sh
+   python scripts/extract_changelog_notes.py vYYYY.MM.X
+   ```
 
-IMOD_COUPLER_EXEC_DEVEL='imodc' # Specify an absolute path here to use a packaged version of iMOD Coupler
-IMOD_COUPLER_EXEC_REGRESSION='${IMOD_COLLECTOR_REGRESSION}/imod_coupler/imodc.exe'
-METASWAP_DLL_DEP_DIR_DEVEL='${IMOD_COLLECTOR_DEVEL}/metaswap'
-METASWAP_DLL_DEP_DIR_REGRESSION='${IMOD_COLLECTOR_REGRESSION}/metaswap'
-METASWAP_DLL_DEVEL='${IMOD_COLLECTOR_DEVEL}/metaswap/MetaSWAP.dll'
-METASWAP_DLL_REGRESSION='${IMOD_COLLECTOR_REGRESSION}/metaswap/MetaSWAP.dll'
-MODFLOW_DLL_DEVEL='${IMOD_COLLECTOR_REGRESSION}/modflow6/libmf6.dll'
-MODFLOW_DLL_REGRESSION='${IMOD_COLLECTOR_REGRESSION}/modflow6/libmf6.dll'
-RIBASIM_DLL_DEP_DIR_DEVEL='${IMOD_COLLECTOR_DEVEL}/ribasim/bin'
-RIBASIM_DLL_DEP_DIR_REGRESSION='${IMOD_COLLECTOR_REGRESSION}/ribasim/bin'
-RIBASIM_DLL_DEVEL='${IMOD_COLLECTOR_DEVEL}/ribasim/bin/libribasim.dll'
-RIBASIM_DLL_REGRESSION='${IMOD_COLLECTOR_REGRESSION}/ribasim/bin/libribasim.dll'
-```
+5. Commit the changelog and the init file updates:
 
-- The tests can then be run with:
+   ```sh
+   git add CHANGELOG.md imod_coupler/__init__.py pre-processing/primod/__init__.py 
+   git commit -m "Release vYYYY.MM.X"
+   ```
 
-```bash
-pytest -n=auto --basetemp=tests/temp
-```
+6. When the commit has been merged to main or a release branch, switch to that branch and tag the commit:
+
+   ```sh
+   git tag vYYYY.MM.X
+   ```
+
+7. Push the tag:
+
+   ```sh
+   git push origin vYYYY.MM.X
+   ```
+
+8. In TeamCity, select the **Deploy** project and trigger the **Deploy All** build, selecting the tag `vYYYY.MM.X` as the branch. TeamCity will build the artifacts and create the GitHub release using the notes from CHANGELOG.md.

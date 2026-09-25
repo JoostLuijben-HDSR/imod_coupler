@@ -14,6 +14,7 @@ class LogLevel(str, Enum):
 class DriverType(str, Enum):
     METAMOD = "metamod"
     RIBAMOD = "ribamod"
+    RIBAMETAMOD = "ribametamod"
     SWAPMOD = "swapmod"
 
 
@@ -24,3 +25,4 @@ class BaseConfig(BaseModel):
     timing: bool = False
     driver_type: DriverType
     driver: BaseModel
+    modflow_newton_formulation: bool = False
