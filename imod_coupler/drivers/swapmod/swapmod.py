@@ -5,6 +5,7 @@ description:
 """
 from __future__ import annotations
 
+from pathlib import Path  # used in the sprinkling branch; was not imported (NameError)
 from typing import Any, Dict
 
 import numpy as np
@@ -98,7 +99,9 @@ class SwapMod(Driver):
 
     def couple(self) -> None:
         # Couple Modflow and SWAP
-        self.mf6_head = self.mf6.get_head(self.coupling.mf6_model)
+        # Mf6Wrapper.get_head() was replaced by set_head() and the head dict
+        self.mf6.set_head(self.coupling.mf6_model)
+        self.mf6_head = self.mf6.head[self.coupling.mf6_model]
         self.mf6_recharge = self.mf6.get_recharge(
             self.coupling.mf6_model, self.coupling.mf6_swap_recharge_pkg
         )
@@ -107,7 +110,7 @@ class SwapMod(Driver):
         self.mf6_area = self.mf6.get_area(self.coupling.mf6_model)
         self.mf6_top = self.mf6.get_top(self.coupling.mf6_model)
         self.mf6_bot = self.mf6.get_bot(self.coupling.mf6_model)
-        self.max_iter = self.mf6.max_iter()
+        self.max_iter = self.mf6.max_iter  # Mf6Wrapper.max_iter is now a property
 
         self.swap_head = self.swap.get_head_ptr()
         self.swap_volume = self.swap.get_volume_ptr()
