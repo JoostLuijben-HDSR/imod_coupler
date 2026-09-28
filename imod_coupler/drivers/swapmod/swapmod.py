@@ -155,6 +155,8 @@ class SwapMod(Driver):
             conversion_terms  = np.ones_like(self.mf6_area)  # conversion_terms = 1.0 * self.mf6_area / self.mf6_area
 
         else:
+            # TODO: SWAP provides sy, not sc1*area as MetaSWAP does: divide by the
+            # thickness only. Unaffected when STORAGECOEFFICIENT is set.
             conversion_terms = 1.0 / (self.mf6_area * (self.mf6_top - self.mf6_bot))
 
         conversion_matrix = dia_matrix(
@@ -189,6 +191,7 @@ class SwapMod(Driver):
             "sum",
         )
 
+        # TODO: the sprinkling mapping is built but never exchanged
         if self.coupling.enable_sprinkling:
             assert isinstance(self.coupling.mf6_swap_well_pkg, str)
             assert isinstance(self.coupling.mf6_swap_sprinkling_map, Path)
@@ -237,6 +240,7 @@ class SwapMod(Driver):
             if has_converged:
                 logger.debug(f"MF6-SWAP converged in {kiter} iterations")
                 break
+        # TODO: non-convergence passes silently; raise or warn, as in MetaMod
         self.mf6.finalize_solve(1)
         
         self.mf6.finalize_time_step()
