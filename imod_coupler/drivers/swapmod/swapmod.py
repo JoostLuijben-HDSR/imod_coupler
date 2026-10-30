@@ -1,69 +1,46 @@
-""" SwapMod: the coupling between SWAP and MODFLOW 6
+"""SwapMod: the coupling between SWAP and MODFLOW 6
 
 description:
 
 """
+
 from __future__ import annotations
 
-from pathlib import Path  # used in the sprinkling branch; was not imported (NameError)
-from typing import Any, Dict
+from pathlib import Path
 
 import numpy as np
 from loguru import logger
 from numpy.typing import NDArray
-from scipy.sparse import csr_matrix, dia_matrix
-from xmipy import XmiWrapper
 
 from imod_coupler.config import BaseConfig
 from imod_coupler.drivers.driver import Driver
-from imod_coupler.drivers.swapmod.config import Coupling, SwapModConfig
+from imod_coupler.drivers.swapmod.config import SwapModConfig
 from imod_coupler.kernelwrappers.mf6_wrapper import Mf6Wrapper
 from imod_coupler.kernelwrappers.swap_wrapper import SwapWrapper
 from imod_coupler.logging.exchange_collector import ExchangeCollector
-from imod_coupler.utils import create_mapping
+from imod_coupler.utils import MemoryExchange
 
 
 class SwapMod(Driver):
-    # The driver coupling SWAP and MODFLOW6
+    """The driver coupling SWAP and MODFLOW 6"""
 
-    base_config: BaseConfig            # the parsed information from the configuration file
-    swapmod_config: SwapModConfig      # the parsed information from the configuration file specific to SwapMod
-    coupling: Coupling                 # the coupling information
+    base_config: BaseConfig  # the parsed information from the configuration file
+    swapmod_config: SwapModConfig  # the parsed information from the configuration file specific to SwapMod
 
-    timing: bool                       # true, when timing is enabled
-    mf6: XmiWrapper                    # the MODFLOW 6 XMI kernel
-    swap: XmiWrapper                   # the SWAP XMI kernel
+    timing: bool  # true, when timing is enabled
+    mf6: Mf6Wrapper  # the MODFLOW 6 XMI kernel
+    swap: SwapWrapper  # the SWAP XMI kernel
 
-    max_iter: NDArray[Any]             # max. nr outer iterations in MODFLOW kernel
-    delt: float                        # time step from MODFLOW 6 (leading)
+    delt: float  # time step from MODFLOW 6 (leading)
 
-    mf6_head: NDArray[Any]             # the hydraulic head array in the coupled model
-    mf6_recharge: NDArray[Any]         # the coupled recharge array from the RCH package
-    mf6_storage: NDArray[Any]          # the specific storage array (ss)
-    mf6_has_sc1: bool                  # when true, specific storage in mf6 is given as a storage coefficient (sc1)
-    mf6_area: NDArray[Any]             # cell area (size:nodes)
-    mf6_top: NDArray[Any]              # top of cell (size:nodes)
-    mf6_bot: NDArray[Any]              # bottom of cell (size:nodes)
-
-    swap_head: NDArray[Any]            # internal SWAP groundwater head
-    swap_volume: NDArray[Any]          # unsaturated zone flux (as a volume!)
-    swap_storage: NDArray[Any]         # SWAP storage coefficients (MODFLOW's sc1)
-
-    # 2025-02-05: in compliance with metamod.py
-    # dictionary with mapping tables for mod=>swap coupling
-    map_mod2swap: Dict[str, csr_matrix] = {}
-    # dictionary with mapping tables for swap=>mod coupling
-    map_swap2mod: Dict[str, csr_matrix] = {}
-    # dict. with mask arrays for mod=>swap coupling
-    mask_mod2swap: Dict[str, NDArray[Any]] = {}
-    # dict. with mask arrays for swap=>mod coupling
-    mask_swap2mod: Dict[str, NDArray[Any]] = {}
+    exchange_logger: ExchangeCollector  # writes the exchanged arrays, if configured
+    couplings: dict[str, MemoryExchange]
 
     def __init__(self, base_config: BaseConfig, swapmod_config: SwapModConfig):
-        # Constructs the `SwapMod` object
+        """Constructs the `SwapMod` object"""
         self.base_config = base_config
         self.swapmod_config = swapmod_config
-        self.coupling = swapmod_config.coupling[
+        self.coupling_config = swapmod_config.coupling[
             0
         ]  # Adapt as soon as we have multimodel support
 
@@ -83,143 +60,163 @@ class SwapMod(Driver):
         # Print output to stdout
         self.mf6.set_int("ISTDOUTTOFILE", 0)
         self.mf6.initialize()
+        self.mf6.set_head(self.coupling_config.mf6_model)
         self.swap.initialize()
         self.log_version()
-        if self.coupling.output_config_file is not None:
-            self.exchange_logger = ExchangeCollector.from_file(
-                self.coupling.output_config_file
+        self.set_coupling()
+
+    def get_exchange_logger(self) -> ExchangeCollector:
+        if self.coupling_config.output_config_file is not None:
+            exchange_logger = ExchangeCollector.from_file(
+                self.coupling_config.output_config_file
             )
         else:
-            self.exchange_logger = ExchangeCollector()
-        self.couple()
+            exchange_logger = ExchangeCollector()
+        return exchange_logger
 
-    def log_version(self) -> None:
-        logger.info(f"MODFLOW version: {self.mf6.get_version()}")
-        logger.info(f"SWAP version: {self.swap.get_version()}")
+    def get_coupled_nodes(
+        self,
+        swap_mod2svat_file: Path,
+        mf6_swap_node_map: Path,
+        mf6_swap_recharge_map: Path,
+        mf6_swap_sprinkling_map: Path | None,
+    ) -> dict[str, NDArray[np.int32]]:
+        def svats2index(
+            svat: NDArray[np.int32], svat_layer: NDArray[np.int32]
+        ) -> NDArray[np.int32]:
+            return np.array(
+                [svat_lookup[svat[ii], svat_layer[ii]] for ii in range(len(svat))],
+                dtype=np.int32,
+            )
 
-    def couple(self) -> None:
-        # Couple Modflow and SWAP
-        # Mf6Wrapper.get_head() was replaced by set_head() and the head dict
-        self.mf6.set_head(self.coupling.mf6_model)
-        self.mf6_head = self.mf6.head[self.coupling.mf6_model]
-        self.mf6_recharge = self.mf6.get_recharge(
-            self.coupling.mf6_model, self.coupling.mf6_swap_recharge_pkg
-        )
-        self.mf6_storage = self.mf6.get_storage(self.coupling.mf6_model)
-        self.mf6_has_sc1 = self.mf6.has_sc1(self.coupling.mf6_model)
-        self.mf6_area = self.mf6.get_area(self.coupling.mf6_model)
-        self.mf6_top = self.mf6.get_top(self.coupling.mf6_model)
-        self.mf6_bot = self.mf6.get_bot(self.coupling.mf6_model)
-        self.max_iter = self.mf6.max_iter  # Mf6Wrapper.max_iter is now a property
-
-        self.swap_head = self.swap.get_head_ptr()
-        self.swap_volume = self.swap.get_volume_ptr()
-        self.swap_storage = self.swap.get_storage_ptr()
-
-        # 2025-02-05: in compliance with metamod.py
         # create a lookup, with the svat tuples (id, lay) as keys and the
         # swap internal indexes as values
-        svat_lookup = {}
+        svat_lookup: dict[tuple[np.int32, np.int32], int] = {}
         svat_data: NDArray[np.int32] = np.loadtxt(
-            self.coupling.swap_mod2svat_file, dtype=np.int32, ndmin=2
+            swap_mod2svat_file, dtype=np.int32, ndmin=2
         )
         svat_id = svat_data[:, 1]
         svat_lay = svat_data[:, 2]
         for vi in range(svat_id.size):
             svat_lookup[(svat_id[vi], svat_lay[vi])] = vi
 
-        # create mappings
-        table_node2svat: NDArray[np.int32] = np.loadtxt(
-            self.coupling.mf6_swap_node_map, dtype=np.int32, ndmin=2
+        coupling_tables: dict[str, NDArray[np.int32]] = {}
+        gwf_table: NDArray[np.int32] = np.loadtxt(
+            mf6_swap_node_map, dtype=np.int32, ndmin=2
         )
-        node_idx = table_node2svat[:, 0] - 1
-        swap_idx = [
-            svat_lookup[table_node2svat[ii, 1], table_node2svat[ii, 2]]
-            for ii in range(len(table_node2svat))
-        ]
-
-        self.map_swap2mod["storage"], self.mask_swap2mod["storage"] = create_mapping(
-            swap_idx,
-            node_idx,
-            self.swap_storage.size,
-            self.mf6_storage.size,
-            "sum",
+        coupling_tables["mf6_gwf_nodes"] = (
+            gwf_table[:, 0] - 1
+        )  # mf6 nodes are one based
+        coupling_tables["swap_gwf_nodes"] = svats2index(
+            gwf_table[:, 1], gwf_table[:, 2]
         )
 
+        rch_table: NDArray[np.int32] = np.loadtxt(
+            mf6_swap_recharge_map, dtype=np.int32, ndmin=2
+        )
+        coupling_tables["mf6_rch_nodes"] = rch_table[:, 0] - 1
+        coupling_tables["swap_rch_nodes"] = svats2index(
+            rch_table[:, 1], rch_table[:, 2]
+        )
+        if mf6_swap_sprinkling_map is not None:
+            well_table: NDArray[np.int32] = np.loadtxt(
+                mf6_swap_sprinkling_map, dtype=np.int32, ndmin=2
+            )
+            coupling_tables["mf6_well_nodes"] = well_table[:, 0] - 1
+            coupling_tables["swap_well_nodes"] = svats2index(
+                well_table[:, 1], well_table[:, 2]
+            )
+        return coupling_tables
+
+    def set_coupling(self) -> None:
+        mf6_model = self.coupling_config.mf6_model
+
+        # conversion terms:
+        # by using 1.0 as numerator we assume a summmation for 1:n couplings
         # MetaSWAP/SSS gives SC1*area, MODFLOW by default needs SS, convert here.
         # When MODFLOW is configured to use SC1 explicitly via the
         # STORAGECOEFFICIENT option in the STO package, no conversion is needed
         # i.,e., conversion_terms = 1
         # To do: what if we have a 1:n coupling?
-        if self.mf6_has_sc1:
-            conversion_terms  = np.ones_like(self.mf6_area)  # conversion_terms = 1.0 * self.mf6_area / self.mf6_area
-
+        mf6_area = self.mf6.get_area(mf6_model)
+        if self.mf6.has_sc1(mf6_model):
+            conversion_terms_storage = np.ones_like(mf6_area)
         else:
             # TODO: SWAP provides sy, not sc1*area as MetaSWAP does: divide by the
             # thickness only. Unaffected when STORAGECOEFFICIENT is set.
-            conversion_terms = 1.0 / (self.mf6_area * (self.mf6_top - self.mf6_bot))
+            mf6_top = self.mf6.get_top(mf6_model)
+            mf6_bot = self.mf6.get_bot(mf6_model)
+            conversion_terms_storage = 1.0 / (mf6_area * (mf6_top - mf6_bot))
 
-        conversion_matrix = dia_matrix(
-            (conversion_terms, [0]),
-            shape=(self.mf6_area.size, self.mf6_area.size),
-            dtype=self.mf6_area.dtype,
+        # recharge: MODFLOW expects m/d, SWAP supplies cm3/cm2/d = cm/d
+        mf6_recharge = self.mf6.get_recharge(
+            mf6_model, self.coupling_config.mf6_swap_recharge_pkg
         )
-        self.map_swap2mod["storage"] = conversion_matrix * self.map_swap2mod["storage"]
+        conversion_terms_recharge = np.full_like(mf6_recharge, 0.01)
 
-        self.map_mod2swap["head"], self.mask_mod2swap["head"] = create_mapping(
-            node_idx,
-            swap_idx,
-            self.mf6_head.size,
-            self.swap_head.size,
-            "avg",
-        )
-
-        table_rch2svat: NDArray[np.int32] = np.loadtxt(
-            self.coupling.mf6_swap_recharge_map, dtype=np.int32, ndmin=2
-        )
-        rch_idx = table_rch2svat[:, 0] - 1
-        swap_idx = [
-            svat_lookup[table_rch2svat[ii, 1], table_rch2svat[ii, 2]]
-            for ii in range(len(table_rch2svat))
-        ]
-
-        self.map_swap2mod["recharge"], self.mask_swap2mod["recharge"] = create_mapping(
-            swap_idx,
-            rch_idx,
-            self.swap_volume.size,
-            self.mf6_recharge.size,
-            "sum",
+        # get coupled indexes
+        coupled_nodes = self.get_coupled_nodes(
+            self.coupling_config.swap_mod2svat_file,
+            self.coupling_config.mf6_swap_node_map,
+            self.coupling_config.mf6_swap_recharge_map,
+            self.coupling_config.mf6_swap_sprinkling_map
+            if self.coupling_config.enable_sprinkling
+            else None,
         )
 
+        # get exchange logger
+        self.exchange_logger = self.get_exchange_logger()
+        # set couplings
+        self.couplings = {
+            "storage": MemoryExchange(
+                self.swap.get_storage_ptr(),
+                self.mf6.get_storage(mf6_model),
+                coupled_nodes["swap_gwf_nodes"],
+                coupled_nodes["mf6_gwf_nodes"],
+                self.exchange_logger,
+                "storage",
+                ptr_b_conversion=conversion_terms_storage,
+            ),
+            "recharge": MemoryExchange(
+                self.swap.get_volume_ptr(),
+                mf6_recharge,
+                coupled_nodes["swap_rch_nodes"],
+                coupled_nodes["mf6_rch_nodes"],
+                self.exchange_logger,
+                "recharge",
+                ptr_b_conversion=conversion_terms_recharge,
+            ),
+            "head": MemoryExchange(
+                self.mf6.head[mf6_model],
+                self.swap.get_head_ptr(),
+                coupled_nodes["mf6_gwf_nodes"],
+                coupled_nodes["swap_gwf_nodes"],
+                self.exchange_logger,
+                "head",
+                exchange_operator="avg",
+            ),
+        }
         # TODO: the sprinkling mapping is built but never exchanged
-        if self.coupling.enable_sprinkling:
-            assert isinstance(self.coupling.mf6_swap_well_pkg, str)
-            assert isinstance(self.coupling.mf6_swap_sprinkling_map, Path)
-
+        if self.coupling_config.enable_sprinkling:
+            assert isinstance(self.coupling_config.mf6_swap_well_pkg, str)
+            assert isinstance(self.coupling_config.mf6_swap_sprinkling_map, Path)
             # in this case we have a sprinkling demand from (Meta)SWAP
             mf6_sprinkling_tag = self.mf6.get_var_address(
-                "BOUND", self.coupling.mf6_model, self.coupling.mf6_swap_well_pkg
+                "BOUND", mf6_model, self.coupling_config.mf6_swap_well_pkg
             )
-            self.mf6_sprinkling_wells = self.mf6.get_value_ptr(mf6_sprinkling_tag)[:, 0]
-            table_well2svat: NDArray[np.int32] = np.loadtxt(
-                self.coupling.mf6_swap_sprinkling_map, dtype=np.int32, ndmin=2
+            self.couplings["sprinkling"] = MemoryExchange(
+                self.swap.get_volume_ptr(),
+                self.mf6.get_value_ptr(mf6_sprinkling_tag)[:, 0],
+                coupled_nodes["swap_well_nodes"],
+                coupled_nodes["mf6_well_nodes"],
+                self.exchange_logger,
+                "sprinkling",
+                exchange_operator="sum",
             )
-            well_idx = table_well2svat[:, 0] - 1
-            swap_idx = [
-                svat_lookup[table_well2svat[ii, 1], table_well2svat[ii, 2]]
-                for ii in range(len(table_well2svat))
-            ]
 
-            (
-                self.map_swap2mod["sprinkling"],
-                self.mask_swap2mod["sprinkling"],
-            ) = create_mapping(
-                swap_idx,
-                well_idx,
-                self.swap_volume.size,
-                self.mf6_sprinkling_wells.size,
-                "sum",
-            )
+    def log_version(self) -> None:
+        logger.info(f"MODFLOW version: {self.mf6.get_version()}")
+        logger.info(f"SWAP version: {self.swap.get_version()}")
 
     def update(self) -> None:
         # heads to SWAP
@@ -235,20 +232,29 @@ class SwapMod(Driver):
 
         # convergence loop
         self.mf6.prepare_solve(1)
-        for kiter in range(1, self.max_iter + 1):
+        for kiter in range(1, self.mf6.max_iter + 1):
             has_converged = self.do_iter(1)
             if has_converged:
                 logger.debug(f"MF6-SWAP converged in {kiter} iterations")
                 break
         # TODO: non-convergence passes silently; raise or warn, as in MetaMod
         self.mf6.finalize_solve(1)
-        
+
         self.mf6.finalize_time_step()
         self.swap.finalize_time_step()
+        self.log_exchanges()
+
+    def log_exchanges(self) -> None:
+        for coupling in self.couplings.values():
+            coupling.log(
+                self.get_current_time(),
+            )
 
     def finalize(self) -> None:
         self.mf6.finalize()
         self.swap.finalize()
+        # not MetaMod's coupling.finalize_log(): it looks up the exchange by its label,
+        # whereas MemoryExchange.log() writes to label + "_a" and label + "_b"
         self.exchange_logger.finalize()
 
     def get_current_time(self) -> float:
@@ -258,34 +264,16 @@ class SwapMod(Driver):
         return self.mf6.get_end_time()
 
     def exchange_swap2mod(self) -> None:
-        # Exchange SWAP to Modflow: both in m/m
-        self.mf6_storage[:] = (
-            self.mask_swap2mod["storage"][:] * self.mf6_storage[:]
-            + self.map_swap2mod["storage"].dot(self.swap_storage)[:]
-        )
-        self.exchange_logger.log_exchange(
-            "mf6_storage", self.mf6_storage, self.get_current_time()
-        )
-        self.exchange_logger.log_exchange(
-            "swap_storage", self.swap_storage, self.get_current_time()
-        )
-
-        # Divide recharge and extraction by delta time: tled = 1 / self.delt
-        # MODFLOW expects recharge in [m/d]
-        # SWAP supplies cm3/cm2/d = cm/d
-        self.mf6_recharge[:] = (
-            self.mask_swap2mod["recharge"][:] * self.mf6_recharge[:]
-            + 0.01 * self.map_swap2mod["recharge"].dot(self.swap_volume)[:]
-        )
+        """Exchange SWAP to MODFLOW 6: storage and recharge"""
+        self.couplings["storage"].exchange()
+        self.couplings["recharge"].exchange()
 
     def exchange_mod2swap(self) -> None:
-        # Exchange Modflow to SWAP: convert m + NAP to m - mv and then to cm - mv
-        self.swap_head[:] = (
-            self.mask_mod2swap["head"][:] * self.swap_head[:] + self.map_mod2swap["head"].dot(self.mf6_head)[:]
-        )
+        """Exchange MODFLOW 6 to SWAP: heads"""
+        self.couplings["head"].exchange()
 
     def do_iter(self, sol_id: int) -> bool:
-        # Execute a single iteration
+        """Execute a single iteration"""
         has_converged = self.mf6.solve(sol_id)
         self.exchange_mod2swap()
         self.swap.do_time_step()
@@ -296,6 +284,10 @@ class SwapMod(Driver):
         total_mf6 = self.mf6.report_timing_totals()
         total_swap = self.swap.report_timing_totals()
         total = total_mf6 + total_swap
-        logger.info(f"Total elapsed time in kernel MODFLOW6  : {total_mf6:0.6f} seconds")
-        logger.info(f"Total elapsed time in kernel SWAP      : {total_swap:0.6f} seconds")
+        logger.info(
+            f"Total elapsed time in kernel MODFLOW6  : {total_mf6:0.6f} seconds"
+        )
+        logger.info(
+            f"Total elapsed time in kernel SWAP      : {total_swap:0.6f} seconds"
+        )
         logger.info(f"Total elapsed time in numerical kernels: {total:0.6f} seconds")

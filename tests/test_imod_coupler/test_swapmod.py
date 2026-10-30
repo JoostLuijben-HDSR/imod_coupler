@@ -13,7 +13,6 @@ from imod_coupler.config import BaseConfig
 from imod_coupler.drivers.driver import get_driver
 from imod_coupler.drivers.swapmod.config import SwapModConfig
 from imod_coupler.drivers.swapmod.swapmod import SwapMod
-from imod_coupler.logging.exchange_collector import ExchangeCollector
 
 MF6_MODEL = "gwf"
 
@@ -141,8 +140,7 @@ def coupled_driver(
     swap = FakeSwap(calls)
     driver.mf6 = mf6  # type: ignore[assignment]
     driver.swap = swap  # type: ignore[assignment]
-    driver.exchange_logger = ExchangeCollector()
-    driver.couple()
+    driver.set_coupling()
     return driver, mf6, swap, calls
 
 

@@ -1,87 +1,68 @@
 import os
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any
 
-from pydantic import BaseModel, DirectoryPath, FilePath, validator
+from pydantic import BaseModel, FilePath, ValidationInfo, field_validator
 
-
-class Kernel(BaseModel):
-    dll: FilePath
-    dll_dep_dir: Optional[DirectoryPath]
-    work_dir: DirectoryPath
-
-    @validator("dll")
-    def resolve_dll(cls, dll: FilePath) -> FilePath:
-        return dll.resolve()
-
-    @validator("dll_dep_dir")
-    def resolve_dll_dep_dir(
-        cls, dll_dep_dir: Optional[DirectoryPath]
-    ) -> Optional[DirectoryPath]:
-        if dll_dep_dir is not None:
-            dll_dep_dir = dll_dep_dir.resolve()
-        return dll_dep_dir
+from imod_coupler.drivers.kernel_config import Modflow6, Swap
 
 
 class Kernels(BaseModel):
-    modflow6: Kernel
-    swap: Kernel
+    modflow6: Modflow6
+    swap: Swap
 
 
 class Coupling(BaseModel):
-    enable_sprinkling: bool  # true whemn sprinkling is active
+    enable_sprinkling: bool  # true when sprinkling is active
     mf6_model: str  # the MODFLOW 6 model that will be coupled
     mf6_swap_recharge_pkg: str  # the recharge package that will be used for coupling
-    mf6_swap_well_pkg: Optional[
-        str
-    ] = None  # the well package that will be used for coupling when sprinkling is active
+    mf6_swap_well_pkg: str | None = (
+        None  # the well package that will be used for coupling when sprinkling is active
+    )
     swap_mod2svat_file: FilePath  # the path to the node2svat file
     mf6_swap_node_map: FilePath  # the path to the node map file
-    mf6_swap_recharge_map: FilePath  # the pach to the recharge map file
-    mf6_swap_sprinkling_map: Optional[
-        FilePath
-    ] = None  # the path to the sprinkling map file
-    output_config_file: Optional[FilePath] = None
+    mf6_swap_recharge_map: FilePath  # the path to the recharge map file
+    mf6_swap_sprinkling_map: FilePath | None = (
+        None  # the path to the sprinkling map file
+    )
+    output_config_file: FilePath | None = None
 
-    class Config:
-        arbitrary_types_allowed = True  # Needed for `mf6_swap_sprinkling_map`
-
-    @validator("output_config_file")
+    @field_validator("mf6_swap_node_map", "mf6_swap_recharge_map", "output_config_file")
+    @classmethod
     def resolve_file_path(cls, file_path: FilePath) -> FilePath:
         return file_path.resolve()
 
-    @validator("mf6_swap_well_pkg")
+    @field_validator("mf6_swap_well_pkg")
+    @classmethod
     def validate_mf6_swap_well_pkg(
-        cls, mf6_swap_well_pkg: Optional[str], values: Any
-    ) -> Optional[str]:
-        if values.get("enable_sprinkling") and mf6_swap_well_pkg is None:
+        cls, mf6_swap_well_pkg: str | None, info: ValidationInfo
+    ) -> str | None:
+        if info.data.get("enable_sprinkling") and mf6_swap_well_pkg is None:
             raise ValueError(
                 "If `enable_sprinkling` is True, then `mf6_swap_well_pkg` needs to be set."
             )
         return mf6_swap_well_pkg
 
-    @validator("mf6_swap_node_map", "mf6_swap_recharge_map", "output_config_file")
-    def resolve_file_path(cls, file_path: FilePath) -> FilePath:
-        return file_path.resolve()
-
-    @validator("mf6_swap_sprinkling_map")
+    @field_validator("mf6_swap_sprinkling_map")
+    @classmethod
     def validate_mf6_swap_sprinkling_map(
-        cls, mf6_swap_sprinkling_map: Optional[FilePath], values: Any
-    ) -> Optional[FilePath]:
+        cls, mf6_swap_sprinkling_map: FilePath | None, info: ValidationInfo
+    ) -> FilePath | None:
         if mf6_swap_sprinkling_map is not None:
             return mf6_swap_sprinkling_map.resolve()
-        elif values.get("enable_sprinkling"):
+        elif info.data.get("enable_sprinkling"):
             raise ValueError(
                 "If `enable_sprinkling` is True, then `mf6_swap_sprinkling_map` needs to be set."
             )
         return mf6_swap_sprinkling_map
 
+
 class SwapModConfig(BaseModel):
     kernels: Kernels
-    coupling: List[Coupling]
+    coupling: list[Coupling]
 
     def __init__(self, config_dir: Path, **data: Any) -> None:
-        """Model for the MetaMod config validated by pydantic
+        """Model for the SwapMod config validated by pydantic
 
         The validation expects current working directory at config file level
         so it is changed during initialization
@@ -92,8 +73,9 @@ class SwapModConfig(BaseModel):
         os.chdir(config_dir)
         super().__init__(**data)
 
-    @validator("coupling")
-    def restrict_coupling_count(cls, coupling: List[Coupling]) -> List[Coupling]:
+    @field_validator("coupling")
+    @classmethod
+    def restrict_coupling_count(cls, coupling: list[Coupling]) -> list[Coupling]:
         if len(coupling) == 0:
             raise ValueError("At least one coupling has to be defined.")
         if len(coupling) > 1:
