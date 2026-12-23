@@ -1,4 +1,5 @@
 import argparse
+import sys
 from pathlib import Path
 
 import jinja2
@@ -21,6 +22,8 @@ def generate_env_file(exec: str) -> None:
                 metaswap_lookup_table_path=Path(
                     "./.imod_collector/LHM2016_v01vrz"
                 ).resolve(),
+                lib_ext="dll" if sys.platform == "win32" else "so",
+                ribasim_lib_dir="bin" if sys.platform == "win32" else "lib",
             )
         )
 

@@ -1,6 +1,7 @@
 import argparse
 import io
 import shutil
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -9,7 +10,8 @@ import zipfile
 def download_ribasim(version: str, output_dir: str) -> None:
     tempdir = tempfile.mkdtemp()
 
-    url = f"https://github.com/Deltares/Ribasim/releases/download/v{version}/ribasim_windows.zip"
+    platform = "windows" if sys.platform == "win32" else "linux"
+    url = f"https://github.com/Deltares/Ribasim/releases/download/v{version}/ribasim_{platform}.zip"
     zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(url).read())).extractall(tempdir)
     shutil.move(tempdir + "/ribasim", output_dir)
 
