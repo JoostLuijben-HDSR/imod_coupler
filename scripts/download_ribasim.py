@@ -1,6 +1,8 @@
 import argparse
 import io
+import os
 import shutil
+import stat
 import sys
 import tempfile
 import urllib.request
@@ -12,7 +14,14 @@ def download_ribasim(version: str, output_dir: str) -> None:
 
     platform = "windows" if sys.platform == "win32" else "linux"
     url = f"https://github.com/Deltares/Ribasim/releases/download/v{version}/ribasim_{platform}.zip"
-    zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(url).read())).extractall(tempdir)
+    archive = zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(url).read()))
+    archive.extractall(tempdir)
+    # zipfile writes symbolic links as text files, restore them
+    for info in archive.infolist():
+        if stat.S_ISLNK(info.external_attr >> 16):
+            link = os.path.join(tempdir, info.filename)
+            os.remove(link)
+            os.symlink(archive.read(info).decode(), link)
     shutil.move(tempdir + "/ribasim", output_dir)
 
 
