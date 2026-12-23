@@ -1,0 +1,42 @@
+# Proef op een eigen fork: draait iMOD Coupler op Linux?
+# 1) native: MODFLOW 6 (.so) + Ribasim (.so)   2) wine: MetaSWAP.dll onder Wine
+name: linux-proef
+on: { workflow_dispatch: {}, push: { branches: [linux-proef] } }
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: true }
+      - name: oude en nieuwe schrijfwijze van de map op Linux
+        run: mkdir -p Modflow6 && python3 -c "from pathlib import Path; print('oud', Path('.' + chr(92) + 'Modflow6').is_dir(), 'nieuw', Path('Modflow6').is_dir())"
+      - run: pixi run -e dev fetch-modflow
+      - run: pixi run -e dev fetch-ribasim
+      - run: pixi run -e dev generate-env-file && cat .env
+      - name: primod
+        run: pixi run -e dev pytest -q tests/test_primod
+      - name: MODFLOW 6 en Ribasim op Linux
+        if: always()
+        run: pixi run -e dev pytest -q tests/test_imod_coupler/test_mf6_wrapper.py tests/test_imod_coupler/test_ribamod.py tests/test_imod_coupler/test_config.py tests/test_imod_coupler/test_mapping.py tests/test_imod_coupler/test_exchange_collector.py
+  wine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env: { WINEDEBUG: "-all", WINEPREFIX: /home/runner/wp }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: true }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq wine wine64 && wine --version && wineboot -i
+      - name: officiele Windows-uitgave ophalen
+        run: |
+          curl -sL -o c.zip https://github.com/Deltares/imod_coupler/releases/download/v2026.6.0/imod_collector.zip
+          mkdir -p .imod_collector/develop && unzip -q c.zip -d .imod_collector/develop && rm c.zip
+          printf '#!/bin/bash\nexec wine %s/.imod_collector/develop/imodc.exe "$@"\n' "$PWD" > imodc && chmod +x imodc && ./imodc --version
+      - run: pixi run -e dev fetch-metaswap-test-db
+      - run: |
+          pixi run -e dev generate-env-file "$PWD/imodc"
+          sed -i 's#libmf6.so#libmf6.dll#; s#ribasim/lib/libribasim.so#ribasim/bin/libribasim.dll#; s#ribasim/lib"#ribasim/bin"#' .env && cat .env
+      - name: MODFLOW 6 + MetaSWAP onder Wine
+        run: pixi run -e dev pytest -q --durations=5 tests/test_imod_coupler/test_modstrip.py tests/test_imod_coupler/test_metamod.py
