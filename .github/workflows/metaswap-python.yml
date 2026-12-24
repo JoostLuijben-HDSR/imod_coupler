@@ -1,0 +1,70 @@
+# Trial: MODFLOW 6 on Linux with the Python version of MetaSWAP, compared with MetaSWAP.dll on Windows
+name: metaswap-python
+on: { push: { branches: [metaswap-python] } }
+permissions: { contents: read }
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, mf6: libmf6.so }
+          - { os: windows-latest, mf6: libmf6.dll }
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    env: { MF6: ".imod_collector/develop/modflow6/${{ matrix.mf6 }}", DB: .imod_collector/LHM2016_v01vrz, PY: metaswap_python/metaswap.py, DLL: .imod_collector/develop/metaswap/MetaSWAP.dll }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - run: pixi run -e dev fetch-metaswap > /dev/null && pixi run -e dev fetch-modflow && pixi run -e dev fetch-metaswap-test-db > /dev/null
+      - name: modstrip, Python
+        run: pixi run -e dev python metaswap_python/modstrip.py uit/modstrip_python $MF6 $PY $DB 2>&1 | tail -15 | cut -c1-300; exit ${PIPESTATUS[0]}
+      - name: 72,000 cells, Python
+        if: always()
+        run: pixi run -e dev python metaswap_linux/bench.py 40 uit/groot_python $MF6 $PY $DB
+      - name: modstrip, MetaSWAP.dll
+        if: always() && runner.os == 'Windows'
+        run: pixi run -e dev python metaswap_python/modstrip.py uit/modstrip_dll $MF6 $DLL $DB 2>&1 | tail -15 | cut -c1-300; exit ${PIPESTATUS[0]}
+      - name: 72,000 cells, MetaSWAP.dll
+        if: always() && runner.os == 'Windows'
+        run: pixi run -e dev python metaswap_linux/bench.py 40 uit/groot_dll $MF6 $DLL $DB
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ runner.os }}", path: "uit/**/*.[hH][eEdD][dDsS]" }
+  coupler_tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - run: pixi run -e dev fetch-imod-collector > /dev/null && pixi run -e dev fetch-metaswap-test-db > /dev/null && pixi run -e dev generate-env-file && sed -i "s#[^=' ]*metaswap/MetaSWAP.dll#$PWD/metaswap_python/metaswap.py#" .env && cat .env
+      - name: tests of iMOD Coupler with the Python version (tests that read output files of MetaSWAP will fail)
+        run: |
+          pixi run -e dev pytest -q -rA -n 4 --basetemp=/tmp/uit tests/test_imod_coupler/test_metamod.py > uit.txt 2>&1 || true
+          grep -a -E "^(PASSED|FAILED|SKIPPED|ERROR) |[0-9]+ passed|^E  " uit.txt | cut -c1-220
+  large:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env: { BENCH_DAYS: 10 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - run: pixi run -e dev fetch-modflow && pixi run -e dev fetch-metaswap-test-db > /dev/null; nproc; free -g
+      - name: 1 million cells
+        run: /usr/bin/time -v pixi run -e dev python metaswap_linux/bench.py 150 uit/miljoen .imod_collector/develop/modflow6/libmf6.so metaswap_python/metaswap.py .imod_collector/LHM2016_v01vrz 2>&1 | grep -E -v "^\s+(Page|Swaps|Signals|Socket|Average|File|Minor|Major|Vol|Invol)"
+  compare:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - uses: actions/download-artifact@v4
+        with: { path: uit }
+      - run: find uit -type f; for m in modstrip groot; do pixi run -e dev python metaswap_python/compare.py uit/Windows/${m}_dll uit/Linux/${m}_python uit/Windows/${m}_python; done

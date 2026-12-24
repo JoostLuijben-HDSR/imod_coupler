@@ -1,5 +1,6 @@
 """Larger version of the test model of iMOD Coupler, to compare time and heads.
 usage: bench.py <n> <folder> <libmf6> <libMetaSWAP> <database> [command to start imodc]"""
+import os
 import subprocess
 import sys
 import time
@@ -23,7 +24,7 @@ start = sys.argv[6:] or [sys.executable, "-m", "imod_coupler"]
 x = [100.0 * (i + 1) for i in range(5 * n)]
 y = [100.0 * (3 * n - i) for i in range(3 * n)]
 dz = np.array([0.2, 10.0, 100.0])
-times = pd.date_range("1/1/1971", "3/1/1971", freq="D")
+times = pd.date_range("1/1/1971", periods=int(os.environ.get("BENCH_DAYS", 60)), freq="D")
 common.grid_sizes = lambda: (x, y, np.arange(3) + 1, 100.0, -100.0, dz)
 common.get_times = lambda: times
 from fixtures import fixture_metaswap, fixture_modflow  # noqa: E402
