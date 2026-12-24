@@ -33,7 +33,7 @@ from imod_coupler.kernelwrappers.mf6_wrapper import (
     Mf6Api,
     Mf6Wrapper,
 )
-from imod_coupler.kernelwrappers.msw_wrapper import MswWrapper
+from imod_coupler.kernelwrappers.msw_wrapper import MswWrapper, msw_kernel
 from imod_coupler.kernelwrappers.ribasim_wrapper import RibasimWrapper
 from imod_coupler.logging.exchange_collector import ExchangeCollector
 from imod_coupler.utils import MemoryExchange
@@ -94,7 +94,7 @@ class RibaMetaMod(Driver):
             self.ribametamod_config.kernels.metaswap is not None
             and self.coupling_config.mf6_msw_node_map is not None
         ):
-            self.msw = MswWrapper(
+            self.msw = msw_kernel(self.ribametamod_config.kernels.metaswap.dll)(
                 lib_path=self.ribametamod_config.kernels.metaswap.dll,
                 lib_dependency=self.ribametamod_config.kernels.metaswap.dll_dep_dir,
                 working_directory=self.ribametamod_config.kernels.metaswap.work_dir,

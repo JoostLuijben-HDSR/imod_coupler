@@ -18,6 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.8.10
+        id: pixi
+        continue-on-error: true
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        if: steps.pixi.outcome == 'failure'
         with: { environments: dev, frozen: false, locked: false, cache: false }
       - run: pixi run -e dev fetch-metaswap > /dev/null && pixi run -e dev fetch-modflow && pixi run -e dev fetch-metaswap-test-db > /dev/null
       - name: modstrip, Python
@@ -35,17 +40,36 @@ jobs:
         if: always()
         with: { name: "${{ runner.os }}", path: "uit/**/*.[hH][eEdD][dDsS]" }
   coupler_tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-latest, windows-latest] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    env: { TESTS: tests/test_imod_coupler/test_metamod.py tests/test_imod_coupler/test_ribametamod.py }
     steps:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.8.10
+        id: pixi
+        continue-on-error: true
         with: { environments: dev, frozen: false, locked: false, cache: false }
-      - run: pixi run -e dev fetch-imod-collector > /dev/null && pixi run -e dev fetch-metaswap-test-db > /dev/null && pixi run -e dev generate-env-file && sed -i "s#[^=' \"]*metaswap/MetaSWAP.dll#$PWD/metaswap_python/metaswap.py#" .env && cat .env
-      - name: tests of iMOD Coupler with the Python version (tests that read output files of MetaSWAP will fail)
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        if: steps.pixi.outcome == 'failure'
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - run: pixi run -e dev fetch-imod-collector > /dev/null && pixi run -e dev fetch-metaswap-test-db > /dev/null && pixi run -e dev generate-env-file && cp .env env.dll
+      - name: tests of iMOD Coupler with MetaSWAP.dll
+        if: runner.os == 'Windows'
         run: |
-          pixi run -e dev pytest -q -rA -n 4 --basetemp=/tmp/uit tests/test_imod_coupler/test_metamod.py > uit.txt 2>&1 || true
-          grep -a -E "^(PASSED|FAILED|SKIPPED|ERROR) |[0-9]+ passed|^E  " uit.txt | cut -c1-220
+          pixi run -e dev pytest -q -rA -n 4 --dist loadgroup --basetemp=uit_dll $TESTS > dll.txt 2>&1 || true
+          grep -a -E "^(PASSED|FAILED|SKIPPED|ERROR) |[0-9]+ passed" dll.txt | cut -c1-200
+      - name: tests of iMOD Coupler with the Python version
+        run: |
+          sed -E "s#^(METASWAP_DLL_DEVEL *= *).*#\\1'$(pwd -W 2>/dev/null || pwd)/metaswap_python/metaswap.py'#" env.dll > .env; grep METASWAP .env
+          pixi run -e dev pytest -q -rA -n 4 --dist loadgroup --basetemp=uit_python $TESTS > python.txt 2>&1 || true
+          grep -a -E "^(PASSED|FAILED|SKIPPED|ERROR) |[0-9]+ passed|^E  " python.txt | cut -c1-220
+      - name: difference between the dll and the Python version
+        if: runner.os == 'Windows'
+        run: pixi run -e dev python metaswap_python/compare_tests.py uit_dll uit_python
   large:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -53,6 +77,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.8.10
+        id: pixi
+        continue-on-error: true
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        if: steps.pixi.outcome == 'failure'
         with: { environments: dev, frozen: false, locked: false, cache: false }
       - run: pixi run -e dev fetch-modflow && pixi run -e dev fetch-metaswap-test-db > /dev/null; nproc; free -g
       - name: 1 million cells
@@ -64,6 +93,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.8.10
+        id: pixi
+        continue-on-error: true
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        if: steps.pixi.outcome == 'failure'
         with: { environments: dev, frozen: false, locked: false, cache: false }
       - uses: actions/download-artifact@v4
         with: { path: uit }

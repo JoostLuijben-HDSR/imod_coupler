@@ -9,6 +9,7 @@ import os
 import re
 import numpy as np
 import bodem as BO
+import penman as PM
 import snel as S
 
 GEEN = -9999.
@@ -25,6 +26,7 @@ def velden(pad, kolommen):
     for naam, (b, e, standaard) in kolommen.items():
         v = np.ascontiguousarray(a[:, b - 1:e]).view(f"S{e - b + 1}")[:, 0]
         v = np.char.strip(v, b" \x00")
+        v = np.where(np.char.lower(v) == b"novalue", b"-9999.", v)
         leeg = v == b""
         if leeg.any() and standaard is None:
             raise ValueError(f"{pad}: kolom {naam} is leeg in regel {np.argmax(leeg) + 1}")
@@ -43,7 +45,7 @@ def lees_para(pad):
 
 
 def controleer(p, map_):
-    fout = [f"{k} = {p[k]}" for k, goed in (("vegetation_mdl", (1,)), ("evapotranspiration_mdl", (1,)), ("soilevaporation_mdl", (0,)), ("oxygenstress_mdl", (1,)),
+    fout = [f"{k} = {p[k]}" for k, goed in (("vegetation_mdl", (1,)), ("evapotranspiration_mdl", (1, 3)), ("soilevaporation_mdl", (0,)), ("oxygenstress_mdl", (1,)),
                                             ("saltstress_mdl", (0,)), ("bypass_mdl", (0,)), ("subirrigation_mdl", (0,)), ("surfacewater_mdl", (0,))) if k in p and int(float(p[k])) not in goed]
     for f in ("lurota_svat.inp", "fbypass_svat.inp", "dbot_svat.inp"):
         if bestand(map_, f) and os.path.getsize(bestand(map_, f)):
@@ -117,7 +119,8 @@ def lees_model(map_, db=None):
 
 def vul(n, svat, waarde, standaard):
     uit = np.full(n, standaard, float)
-    uit[svat.astype(int) - 1] = waarde
+    ken = svat <= n                                                    # regels voor kolommen die er niet zijn, tellen niet mee
+    uit[svat[ken].astype(int) - 1] = waarde[ken]
     return uit
 
 
@@ -125,7 +128,8 @@ def lees_gewassen(m, pad):
     l = velden(pad("luse_svat.inp"), {"lu": (1, 6, None), "vg": (27, 32, None), "kritw": (33, 35, 1.), "kritd": (36, 38, 1.), "p1": (39, 46, 99.), "p2": (47, 54, 99.),
                                      "p3h": (55, 62, None), "p3l": (63, 70, None), "p4": (71, 78, None), "hoog": (79, 86, 5.), "laag": (87, 94, 1.),
                                      "drempel": (95, 102, 0.), "frev": (103, 110, 0.), "gift": (111, 118, 0.), "duur": (119, 126, 0.), "herhaal": (127, 132, 0.),
-                                     "begin": (133, 138, 0.), "eind": (139, 144, 0.), "eic": (193, 198, 0), "vat_lai": (199, 206, 0.), "fmin": (207, 214, 1.), "cofab": (215, 222, .25)})
+                                     "begin": (133, 138, 0.), "eind": (139, 144, 0.), "eic": (193, 198, 0), "albedo": (145, 152, GEEN), "rsc": (153, 160, GEEN), "rsw": (161, 168, 0.),
+                                     "rsoil": (169, 176, 0.), "kdif": (177, 184, GEEN), "kdir": (185, 192, GEEN), "vat_lai": (199, 206, 0.), "fmin": (207, 214, 1.), "cofab": (215, 222, .25)})
     plek = np.full(int(l["lu"].max()) + 1, -1)
     plek[l["lu"].astype(int)] = np.arange(len(l["lu"]))
     if m["lu"].max() >= len(plek) or (plek[m["lu"]] < 0).any():
@@ -138,12 +142,25 @@ def lees_gewassen(m, pad):
         raise NotImplementedError("Interceptie per LAI (vxiclai) zit niet in de Python-versie")
     m["rutter"], m["luse"], m["vg"] = soort == {0}, l, l["vg"].astype(int)
     f = velden(pad("fact_svat.inp"), dict({"vg": (1, 6, None), "dag": (7, 12, None)}, **{k: (13 + 8 * i, 20 + 8 * i, None if k == "cover" else 0.)
-               for i, k in enumerate(("cover", "lai", "cap", "fT", "fEic", "fEbs", "fEpd", "ch", "wortel"))}))
-    m["fact"] = {k: np.full((int(f["vg"].max()) + 1, 367), np.nan) for k in ("cover", "lai", "cap", "fT", "fEic", "fEbs", "fEpd", "wortel")}
+               for i, k in enumerate(("cover", "lai", "cap", "fT", "fEic", "fEbs", "fEpd", "ch", "wortel"))}, co2=(85, 92, 1.)))
+    m["fact"] = {k: np.full((int(f["vg"].max()) + 1, 367), np.nan) for k in ("cover", "lai", "cap", "fT", "fEic", "fEbs", "fEpd", "ch", "wortel", "co2")}
     for k, t in m["fact"].items():
         t[f["vg"].astype(int), f["dag"].astype(int)] = f[k]
     if m["vg"].max() >= len(m["fact"]["cover"]) or np.isnan(m["fact"]["cover"][np.unique(m["vg"]), 1:]).any():
         raise ValueError("fact_svat.inp mist een gewas of dagen")
+    m["penman"] = None
+    if int(float(m["para"].get("evapotranspiration_mdl", 1))) == 3 and (l["albedo"] >= 0).any():
+        waar = l["albedo"] >= 0                                        # albedo -9999: dat landgebruik houdt de gewasfactoren
+        if m["rutter"] or m["stappen"] > 1:
+            raise ValueError("Penman-Monteith kan alleen met eic_opt = 1 en rekenstappen van een dag (dtsw = 1)")
+        if min(l[k][waar].min() for k in ("rsc", "rsw", "rsoil", "kdif", "kdir")) < 0:
+            raise ValueError("luse_svat.inp: bij Penman-Monteith horen ook rsc, rsw, rsoil, kdif en kdir")
+        s = velden(pad("mete_stat.inp"), {"nr": (1, 10, None), "breedte": (11, 20, None), "hoogte": (21, 30, None), "meethoogte": (31, 40, None)})
+        rij = {int(a): j for j, a in enumerate(s["nr"])}
+        if set(m["station"].tolist()) - set(rij):
+            raise ValueError("area_svat.inp gebruikt een weerstation dat niet in mete_stat.inp staat")
+        k = np.array([rij[a] for a in m["station"]])
+        m["penman"] = dict({a: s[a][k] for a in ("breedte", "hoogte", "meethoogte")}, waar=waar)
 
 
 def lees_beregening(m, pad):
@@ -190,10 +207,14 @@ def lees_bodems(m):
         z = m["fact"]["wortel"][vg, 1:]
         z = S.op_tabel(np.minimum(np.where(z > 0, z, w / 1000), min(w / 1000, 1.5)))
         nodig.setdefault(int(b), set()).update(np.unique(z).tolist())
+    # uitdrogen van kale grond: waarde van de bodem, of de vaste 0,054 als para_sim.inp Penman-Monteith kiest; fact_beta2 is de ijkfactor
+    vast = .054 if int(float(m["para"].get("evapotranspiration_mdl", 1))) == 3 else None
+    ijk = float(m["para"].get("fact_beta2", 1.))
     m["tabellen"], m["tabel_nr"] = [], np.full((max(nodig) + 1, 32), -1)
     for b in sorted(nodig):
         nummer, vocht, k = combi[:, b]
         for t in BO.lees_bodem(m["db"], int(nummer), sorted(nodig[b])):
+            t["beta"] = (vast or t["beta"]) * ijk
             if (vocht, k) != (1., 1.):
                 t.update(q=t["q"] * k, instroom=t["instroom"] * k, vol=t["vol"] * vocht, S=[a * vocht for a in t["S"]], dun=[a * vocht for a in t["dun"]])
             m["tabel_nr"][b, int(round(t["zr"] / .05))] = len(m["tabellen"])
@@ -217,9 +238,38 @@ def gewas_van_dag(m, dag):
     return g
 
 
+WEER = ("tn", "tx", "t", "zonneduur", "straling", "damp", "wind")         # extra kolommen in mete_svat.inp en mete_grid.inp voor Penman-Monteith
+
+
+def gewas_penman(m, dag, jaar, g):
+    """Mogelijke verdamping van een dag volgens Penman-Monteith erbij, voor de landgebruiken met een albedo. dag = 0 op 1 januari."""
+    p, l, f = m["penman"], m["luse"], m["fact"]
+    w = dict({k: p[k] for k in ("breedte", "hoogte", "meethoogte")}, **weer_penman(m, jaar, dag))
+    e = {k: np.where(p["waar"], l[k], 0.) for k in ("albedo", "rsc", "rsw", "rsoil", "kdif", "kdir")}
+    e.update(lai=g["lai"], hoogte=f["ch"][m["vg"], dag + 1], co2=f["co2"][m["vg"], dag + 1])
+    bedekt, *mogelijk = PM.verdamping(dag, w, e, float(m["para"].get("rcsoil", .15)))
+    g["cover"] = np.where(p["waar"], bedekt, g["cover"])
+    g["pm"] = [p["waar"]] + mogelijk
+    return g
+
+
+def weer_penman(m, jaar, dag):
+    """Temperatuur, zonneduur, straling, dampdruk en wind van een dag, per kolom."""
+    a = np.searchsorted(m["weer"]["tijd"], jaar * 1000 + dag + 1e-6, side="right") - 1
+    if "P" in m["weer"]:
+        w = {k: m["weer"][k][a][m["station_nr"]] for k in WEER}
+    else:
+        w = {k: raster_van(m, a, 3 + j) for j, k in enumerate(WEER)}
+    w = {k: np.where(v <= -999, np.nan, v) for k, v in w.items()}
+    mist = [k for k in WEER if k != "zonneduur" and np.isnan(w[k]).any()]
+    if mist:
+        raise ValueError(f"Penman-Monteith: op dag {dag} van {jaar} ontbreekt in het weer: {', '.join(mist)}")
+    return w
+
+
 def lees_weer(m, pad):
     if pad("mete_svat.inp"):
-        v = velden(pad("mete_svat.inp"), {"td": (1, 15, None), "jaar": (16, 20, None), "P": (21, 30, 0.), "E": (31, 40, 0.), "station": (41, 50, 1)})
+        v = velden(pad("mete_svat.inp"), {"td": (1, 15, None), "jaar": (16, 20, None), "P": (21, 30, 0.), "E": (31, 40, 0.), "station": (41, 50, 1)} | ({k: (51 + 10 * j, 60 + 10 * j, GEEN) for j, k in enumerate(WEER)} if m["penman"] else {}))
         stations = np.unique(v["station"]).astype(int)
         tijd = v["jaar"] * 1000 + v["td"]
         t = np.unique(tijd)
@@ -227,6 +277,9 @@ def lees_weer(m, pad):
         rij, kol = np.searchsorted(t, tijd), np.searchsorted(stations, v["station"])
         P[rij, kol], E[rij, kol] = v["P"], v["E"]
         m["weer"] = {"tijd": t, "P": P, "E": E}
+        for k in WEER if m["penman"] else ():
+            m["weer"][k] = np.full(P.shape, np.nan)
+            m["weer"][k][rij, kol] = v[k]
         m["station_nr"] = np.searchsorted(stations, m["station"])
         if (m["station_nr"] >= len(stations)).any() or (stations[m["station_nr"]] != m["station"]).any():
             raise ValueError("area_svat.inp gebruikt een weerstation dat niet in mete_svat.inp staat")
@@ -235,7 +288,7 @@ def lees_weer(m, pad):
     for r in open(pad("mete_grid.inp"), encoding="latin-1"):
         v = [a or b for a, b in re.findall(r'"([^"]*)"|([^\s,]+)', r)]
         if len(v) >= 4:
-            regels.append((int(float(v[1])) * 1000 + float(v[0]), v[2], v[3]))
+            regels.append((int(float(v[1])) * 1000 + float(v[0]), *v[2:11], *["NoValue"] * (11 - len(v))))
     m["weer"] = {"tijd": np.array([r[0] for r in regels]), "bestand": regels, "bewaar": {}}
     for naam, f in (("rijP", "svat2precgrid.inp"), ("rijE", "svat2etrefgrid.inp")):
         v = velden(pad(f), {"svat": (1, 10, None), "rij": (11, 20, None), "kol": (21, 30, None)})
@@ -271,6 +324,8 @@ def raster_van(m, regel, welke):
     while w["bestand"][regel][welke] == "==":
         regel -= 1
     naam = w["bestand"][regel][welke]
+    if naam.lower() == "novalue":
+        return np.full(m["n"], np.nan)
     if (naam, welke) in w["bewaar"]:
         return w["bewaar"][naam, welke]
     try:

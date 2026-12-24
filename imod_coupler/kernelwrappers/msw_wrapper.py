@@ -1,5 +1,7 @@
+import importlib.util
 from ctypes import byref, c_double, c_int
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -194,3 +196,14 @@ class MswWrapper(XmiWrapper):
         """
         dtsw = self.get_value("dtsw")
         return float(dtsw[0])
+
+
+def msw_kernel(path: Path) -> Any:
+    """Returns the class of the MetaSWAP kernel: a shared library, or a python file with a class `MetaSwap`"""
+    if path.suffix != ".py":
+        return MswWrapper
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.MetaSwap

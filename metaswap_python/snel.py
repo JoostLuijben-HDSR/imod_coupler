@@ -1,5 +1,5 @@
 """Rekenregels voor de onverzadigde zone, nagebouwd uit het theorierapport van MetaSWAP V9. Alle kolommen tegelijk.
-Eigen nabouw, geen code van Deltares. Zie README.md.
+Eigen nabouw, geen code van Deltares. Zie LEESMIJ.md voor bronnen en controle.
 Eenheden: meter en dag, posten van de waterbalans in mm. Stand h is negatief onder maaiveld. Flux is positief omhoog.
 x = 10 * pF van de gemiddelde drukhoogte in de wortelzone.
 
@@ -87,7 +87,7 @@ def klaar(bodems, nr, pf, h, diepste=5.):
     t = {"q": plat([b["q"] for b in bodems]), "S": [plat([b["S"][k] for b in bodems]) for k in range(lagen)], "onder": onder, "P": [plat([b["P"][k] for b in bodems]) for k in range(10)],
          "h": h, "bodems": bodems, "per_nr": {k: np.array([b[k] for b in bodems], float) for k in ("zr", "beta", "weging", "vol", "laag2", "instroom")},
          "x": np.zeros((lagen, n)), "p": np.full((lagen, n), p_van((pf or 2.) * 10.)), "s": np.zeros((lagen, n))}
-    for k in ("plas", "op", "gewas", "fout", "sc", "blad", "ep", "ea", "tussen", "rest", "g"):
+    for k in ("plas", "op", "gewas", "fout", "sc", "blad", "ep", "ea", "tussen", "rest", "g", "drempel", "qmodf"):
         t[k] = np.zeros(n)
     tabel_keuze(t, nr)
     t["laag"], t["soort"] = np.zeros(n, np.int8), np.zeros(n, np.int8)
@@ -294,7 +294,7 @@ def voorraad(t, b, h_nieuw):
 
 def totaal(t, b, h):
     s = voorraad(t, b, np.minimum(h, 0.))
-    return sum(s) + np.maximum(h, 0.)
+    return sum(s) + np.maximum(h, 0.) + np.where(h > 0, t["drempel"][b], 0.)
 
 
 def blad_dag(regen, bedekking, vat):
@@ -355,31 +355,39 @@ def droogte(pw, vraag, p3h, p3l, p4, hoog, laag, krit):
     return np.minimum(alfa / krit, 1.)
 
 
-def beregen(t, ber, dag, opp_deel=0.):
-    """Beregening van een dag (mm), alleen voor de kolommen in ber["kol"]. dag = dagen sinds 1 januari.
-    ber: drempel (m), gift (mm), duur (d), herhaal (d), begin, eind (dag van het jaar), grond en opp (capaciteit in mm per dag).
-    Een kolom met capaciteit uit oppervlaktewater gebruikt geen grondwater. opp_deel = deel van die vraag dat geleverd wordt.
-    Geeft de gift uit grondwater, de gift uit oppervlaktewater en de vraag aan oppervlaktewater."""
+def beurt(t, ber, dag):
+    """Begin van een dag: start een beurt als de wortelzone te droog is. Een beurt duurt hooguit ber["herhaal"] dagen, wat er dan niet gegeven is vervalt.
+    ber: drempel (m), gift (mm), duur (d), herhaal (d), begin, eind (dag van het jaar), grond en opp (capaciteit in mm per dag). dag = dagen sinds 1 januari."""
     k = ber["kol"]
     if "wacht" not in t:
         t["wacht"], t["tegoed"] = np.zeros(len(k)), np.zeros(len(k))      # dagen tot een nieuwe beurt mag; wat nog gegeven moet worden (mm)
     seizoen = (dag >= ber["begin"]) & (dag < ber["eind"])
-    start = seizoen & (t["wacht"] <= 0) & (t["tegoed"] <= 1e-9) & (t["p"][0, k] < ber["drempel"]) & (ber["gift"] > 0)
-    t["tegoed"] = np.where(start, ber["gift"], np.where(seizoen, t["tegoed"], 0.))
+    klaar_ = t["wacht"] <= 0
+    start = seizoen & klaar_ & (t["p"][0, k] < ber["drempel"]) & (ber["gift"] > 0)
+    t["tegoed"] = np.where(start, ber["gift"], np.where(seizoen & ~klaar_, t["tegoed"], 0.))
     t["wacht"] = np.where(start, ber["herhaal"], t["wacht"]) - 1
-    uit_opp = ber["opp"] > 0
-    tempo = np.minimum(np.where(uit_opp, ber["opp"], ber["grond"]), ber["gift"] / np.maximum(ber["duur"], 1.))
-    vraag = np.minimum(tempo, t["tegoed"])
-    opp = np.where(uit_opp, vraag * opp_deel, 0.)
-    grond = np.where(uit_opp, 0., vraag)
-    t["tegoed"] = t["tegoed"] - opp - grond
-    return grond, opp, np.where(uit_opp, vraag, 0.)
 
 
-def voor(t, gewas, regen, etref, qinfmax=1., micro=0.001, crun=1., stappen=1, gift=0., uit_kolom=0.):
+def sproeivraag(t, ber, bron, dt=1.):
+    """Wat er in een rekenstap van dt dagen gevraagd wordt (mm). bron = "grond" of "opp"; met capaciteit uit oppervlaktewater gebruikt een kolom geen grondwater.
+    Trek van t["tegoed"] af wat er echt gegeven is."""
+    cap = ber["opp"] if bron == "opp" else np.where(ber["opp"] > 0, 0., ber["grond"])
+    return np.minimum(np.minimum(cap, ber["gift"] / np.maximum(ber["duur"], dt)) * dt, t["tegoed"])
+
+
+def voor(*a, **k):
+    """De hele dag ineens, zonder model voor het oppervlaktewater. Zie dag() voor de invoer."""
+    uit, volgende = dag(*a, **k)
+    volgende()
+    return uit
+
+
+def dag(t, gewas, regen, etref, qinfmax=1., micro=0.001, crun=1., stappen=1, gift=0., uit_kolom=0., opp=None):
     """Alles mag een getal zijn of een reeks per kolom. regen en etref in mm per dag; met een extra eerste as: mm per stap.
     qinfmax in m/d, micro in m, crun in d. gewas["cap"] (mm) aanwezig: Rutter-interceptie, anders Von Hoyningen.
-    gift = beregening die het gewas bereikt (mm per dag); uit_kolom = water dat uit het freatische grondwater wordt gepompt (mm per dag)."""
+    gift = beregening die het gewas bereikt (mm per dag); uit_kolom = water dat uit het freatische grondwater wordt gepompt (mm per dag).
+    Geeft de fluxen van de dag en een functie die verder rekent. Met opp (een dict) gaat dat in twee delen per rekenstap: na het eerste deel
+    staat in opp["af"] het water dat naar het oppervlaktewater gaat, voor het tweede deel leest hij opp["sproei"] (beide mm per kolom)."""
     n = len(t["h"])
     vol = lambda a: np.broadcast_to(np.asarray(a, float), (n,))
     cover, ft, fe, fb, fp = [vol(gewas[k]) for k in ("cover", "fT", "fEic", "fEbs", "fEpd")]
@@ -393,12 +401,19 @@ def voor(t, gewas, regen, etref, qinfmax=1., micro=0.001, crun=1., stappen=1, gi
     qinfmax, micro, crun = [vol(a) for a in (qinfmax, micro, crun)]
     per_stap = lambda a: np.broadcast_to(a if np.ndim(a) == 2 else np.asarray(a, float)[None] / stappen, (stappen, n))
     regen, etref = per_stap(regen), per_stap(etref)
+    ft = np.where(cover > 0, ft, 0.)                                  # geen bedekking: geen gewas dat verdampt
+    # mogelijke verdamping van droog blad, nat blad, natte grond en een plas: factor maal referentieverdamping, of volgens Penman-Monteith
+    mogelijk = [f * etref for f in (ft, fe, fb * (1 - cover), fp * (1 - cover))]
+    if "pm" in gewas:
+        waar, *pm = gewas["pm"]
+        mogelijk = [np.where(waar, a / stappen, v) for a, v in zip(pm, mogelijk)]
     gift, uit_kolom = vol(gift) / stappen, vol(uit_kolom)
     dt = 1 / stappen
     uit = {k: np.zeros(n) for k in ("Eic", "Tpot", "Tact", "Ebs", "Epd", "qrun", "qinf", "Ebspot")}
 
     def deel(b):
         c, h = cover[b], t["h"][b]
+        t["drempel"][b] = np.where(h > 0, micro[b], 0.) if opp else 0.
         b2 = t["beta"][b] ** 2 * 1000
         som = {k: 0. for k in uit}
         op = t["op"][b] / stappen                                     # opkwellend water van gisteren, gelijk verdeeld over de dag
@@ -409,27 +424,41 @@ def voor(t, gewas, regen, etref, qinfmax=1., micro=0.001, crun=1., stappen=1, gi
         r = t["basis"][b] + i
         ruimte = 1000 * (punt2(t["S"][0], r, u, 0, None) - punt2(t["q"], r, u, 0, None) - t["s"][0, b])
         # kale grond verdampt niet meer als de wortelzone tot 1 mm boven de droogste stand uit de tabel is gezakt
+        # (met grondwater tot 10 cm onder maaiveld geldt de stand uit de tabel voor 10 cm)
+        i, u = plek(np.minimum(h, -.1))
+        r = t["basis"][b] + i
         voorraad1 = 1000 * (t["s"][0, b] - punt2(t["S"][0], r, u, NX - 1, None) + punt2(t["q"], r, u, NX - 1, None)) - 1
         voorraad1 = np.where(h < 0, voorraad1, 1e9)                   # staat het grondwater boven maaiveld, dan is er altijd genoeg
         instroom = np.minimum(qinfmax[b] * 1000, t["instroom"][b]) * dt
+        if opp:                                                       # vraag van de bodem: tot alles boven het grondwater vol is, plus wat er gisteren naar het grondwater zakte
+            vol_ = punt2(t["S"][0], t["basis"][b], np.zeros(len(h)), 0, None)
+            instroom = np.minimum(np.maximum(vol_ - t["s"][:, b].sum(0), 0.) + np.maximum(-t["qmodf"][b], 0.), qinfmax[b]) * 1000 * dt
         oud, alfa = np.full(len(h), -1.), np.ones(len(h))
         for j in range(stappen):
-            P, et = regen[j, b] + gift[b], etref[j, b]
-            pot = fe[b] * et
-            if rutter:
-                eic, nieuw = blad_uur(blad, P, c, vat[b], pot, fmin[b])
-                netto = P - eic - (nieuw - blad)
-                blad = nieuw
-            else:
+            P = regen[j, b] + gift[b]
+            droog_blad, pot, ebpot, water = [a[j, b] for a in mogelijk]
+
+            def op_blad(P):
+                if rutter:
+                    eic, nieuw = blad_uur(blad, P, c, vat[b], pot, fmin[b])
+                    return eic, nieuw, P - eic - (nieuw - blad)
                 eic = blad_dag(P, c, vat[b])
-                netto = P - eic
+                return eic, blad, P - eic
+            if opp:                                                   # eerst afvoer met alleen de regen, daarna komt het sproeiwater erbij
+                water_ = plas + op_blad(P)[2] + op
+                over_ = water_ - np.where(h >= 0, 0., np.clip(water_, 0., instroom)) - micro[b] * 1000
+                af = np.maximum(over_, 0.)
+                opp["af"][b] = af
+                yield
+                P = P + opp["sproei"][b]
+            eic, blad, netto = op_blad(P)
             nat = np.where(pot > 0, np.minimum(eic / np.maximum(pot, 1e-12), 1.), 0.)
-            tpot, ebpot = ft[b] * et * (1 - nat), fb[b] * et * (1 - c)
-            plas = plas + netto + op
+            tpot = droog_blad * (1 - nat)
+            plas = plas + netto + op - (af if opp else 0.)
             qinf = np.where(h >= 0, 0., np.clip(np.minimum(plas, ruimte), 0., instroom))
             ruimte = ruimte - qinf
             plas = plas - qinf
-            epd = np.where(plas > 1e-9, np.minimum(fp[b] * et * (1 - c), plas), 0.)
+            epd = np.where(plas > 1e-9, np.minimum(water, plas), 0.)
             plas = plas - epd
             # kale grond: Boesten en Stroosnijder
             over = netto - ebpot
@@ -440,8 +469,8 @@ def voor(t, gewas, regen, etref, qinfmax=1., micro=0.001, crun=1., stappen=1, gi
             ebs = np.where(w, 0., np.where(m, ebpot, netto + ea_d - ea))
             ep = np.where(w, 0., np.where(m, np.where(ea_n <= b2, ea_n, ea_n ** 2 / b2), ep_d))
             ea = np.where(w, 0., np.where(m, ea_n, ea_d))
-            run = np.maximum(plas - micro[b] * 1000, 0.) * dt / np.maximum(crun[b], dt)
-            plas = plas - run
+            run = af if opp else np.maximum(plas - micro[b] * 1000, 0.) * dt / np.maximum(crun[b], dt)
+            plas = plas - (0. if opp else run)
             # droogte: alleen opnieuw rekenen waar de vraag van het gewas is veranderd
             vraag = tpot / dt
             m = np.flatnonzero((abs(vraag - oud) > 1e-9) & (tpot > 0))
@@ -455,6 +484,8 @@ def voor(t, gewas, regen, etref, qinfmax=1., micro=0.001, crun=1., stappen=1, gi
             voorraad1 = voorraad1 - ebs
             for k, a in zip(uit, (eic, tpot, tact, ebs, epd, run, qinf, np.where(w, 0., ebpot))):
                 som[k] = som[k] + a
+            if opp and j < stappen - 1:
+                yield
         t["plas"][b], t["blad"][b], t["ep"][b], t["ea"][b] = plas, blad, ep, ea
         t["gewas"][b] = som["Tact"] + som["Ebs"]
         voeding = (som["qinf"] - som["Ebs"] - som["Tact"]) / 1000
@@ -463,10 +494,19 @@ def voor(t, gewas, regen, etref, qinfmax=1., micro=0.001, crun=1., stappen=1, gi
         t["tussen"][b] = totaal(t, b, h)
         t["rest"][b] = t["s"][:, b].sum(0) + voeding - t["tussen"][b] - uit_kolom[b] / 1000 + t["fout"][b]
         t["rest"][b] += np.where(h >= 0, plas / 1000, 0.)             # staat het grondwater boven maaiveld, dan is de plas er deel van
+        if opp:                                                       # komt het grondwater boven maaiveld, dan loopt ook de laagte tot de drempel vol
+            t["drempel"][b] = micro[b] - np.where(h >= 0, 0., np.minimum(plas / 1000, micro[b]))
         for k in uit:
             uit[k][b] = som[k]
-    verdeel(t, deel)
-    return uit
+        yield
+    bezig = [deel(b) for b in t["blokken"]]
+
+    def volgende():
+        if opp:
+            list(t["pool"].map(next, bezig))
+        else:
+            list(t["pool"].map(list, bezig))
+    return uit, volgende
 
 
 def berging(t, h_nieuw):
@@ -480,7 +520,7 @@ def berging(t, h_nieuw):
     return uit
 
 
-def na(t, h_nieuw, sc=None):
+def na(t, h_nieuw, sc=None, opp=False):
     """sc = de bergingscoefficient waarmee MODFLOW de laatste keer rekende. Wat door afronding niet klopt, telt morgen mee."""
     def deel(b):
         oud, h, zr = t["h"][b], h_nieuw[b], t["zr"][b]
@@ -496,10 +536,14 @@ def na(t, h_nieuw, sc=None):
                 p[m] = p_van(los(((t["S"][k], 1),), t["basis"][b][m] + j[m], v[m], s[k][m]))
             t["p"][k, b] = p
         if sc is not None:
-            t["fout"][b] = t["tussen"][b] + sc[b] * (h - oud) - sum(s) - np.maximum(h, 0.)
+            t["fout"][b] = t["tussen"][b] + sc[b] * (h - oud) - sum(s) - np.maximum(h, 0.) - np.where(h > 0, t["drempel"][b], 0.)
+            t["qmodf"][b] = sc[b] * (h - oud) - t["rest"][b]          # wat er van buiten bij kwam (m), min is naar beneden
         rest = t["plas"][b]
         plas = np.maximum(h, 0.) * 1000 + np.where(oud < 0, rest, 0.)
         t["op"][b] = np.where(h > 0, np.maximum(plas - rest + t["gewas"][b], 0.), 0.)
+        if opp:
+            t["op"][b] = np.maximum(h, 0.) * 1000                     # alles boven de drempel gaat morgen, verdeeld over de dag, naar het oppervlaktewater
+            plas = np.where(h > 0, h * 1000 + (t["drempel"][b] * 1000 + np.where(oud >= 0, 0., rest)), np.where(oud < 0, rest, 0.))
         t["plas"][b] = plas
         t["h"][b] = h
     verdeel(t, deel)

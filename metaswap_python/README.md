@@ -10,5 +10,8 @@ It is based on the public theory report of MetaSWAP V9, the input manual and the
 Use in iMOD Coupler: `dll = "metaswap_python/metaswap.py"` under `[driver.kernels.metaswap]`. The other settings do not change.
 If paths in the input do not exist on this computer, add `paden.txt` to the MetaSWAP folder with lines like `Z:\data = /data`.
 
-Not included: Penman-Monteith, WOFOST, salt, bypass flow, crop rotation, drip irrigation, the surface water model and the output files of
-MetaSWAP itself. The program stops with a message if the input asks for one of the first six. Comments in the code are in Dutch.
+Included: both ways to calculate evapotranspiration (crop factors and Penman-Monteith), sprinkling, the exchange with Ribasim (runoff and
+sprinkling from surface water) and the output in IDF files for the most used variables.
+
+Not included: WOFOST, salt, bypass flow, crop rotation, drip irrigation, the internal surface water model and groundwater time steps other
+than one day. The program stops with a message if the input asks for one of these. Comments in the code are in Dutch.

@@ -6,7 +6,6 @@ description:
 
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 from typing import Any
 
@@ -23,20 +22,9 @@ from imod_coupler.drivers.metamod.utils import (
     CoupledPhreaticStorage,
 )
 from imod_coupler.kernelwrappers.mf6_wrapper import Mf6Wrapper
-from imod_coupler.kernelwrappers.msw_wrapper import MswWrapper
+from imod_coupler.kernelwrappers.msw_wrapper import MswWrapper, msw_kernel
 from imod_coupler.logging.exchange_collector import ExchangeCollector
 from imod_coupler.utils import MemoryExchange
-
-
-def msw_kernel(path: Path) -> Any:
-    """Returns the class of the MetaSWAP kernel: a shared library, or a python file with a class `MetaSwap`"""
-    if path.suffix != ".py":
-        return MswWrapper
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.MetaSwap
 
 
 class MetaMod(Driver):
