@@ -1,0 +1,12 @@
+name: swapmod-linux
+on: { push: { branches: [swapmod-linux] } }
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - run: pixi run -e dev fetch-modflow && pixi run -e dev fetch-ribasim && pixi run -e dev generate-env-file
+      - run: pixi run -e dev pytest -q -rA tests/test_imod_coupler/test_swapmod.py tests/test_imod_coupler/test_swapmod_library.py
