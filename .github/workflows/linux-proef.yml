@@ -39,10 +39,15 @@ jobs:
         run: |
           curl -sL -o c.zip https://github.com/Deltares/imod_coupler/releases/download/v2026.6.0/imod_collector.zip
           mkdir -p .imod_collector/develop && unzip -q c.zip -d .imod_collector/develop && rm c.zip
-          printf '#!/bin/bash\nexec wine %s/.imod_collector/develop/imodc.exe "$@"\n' "$PWD" > imodc && chmod +x imodc && ./imodc --version
+          cat > imodc <<EOF
+          #!/bin/bash
+          # script geeft een virtuele terminal, anders stopt Fortran op CONOUT$
+          exec script -qefc "wine $PWD/.imod_collector/develop/imodc.exe \$*" /dev/null
+          EOF
+          cat imodc; chmod +x imodc && ./imodc --version
       - run: pixi run -e dev fetch-metaswap-test-db
       - run: |
           pixi run -e dev generate-env-file "$PWD/imodc"
           sed -i 's#libmf6.so#libmf6.dll#; s#ribasim/lib/libribasim.so#ribasim/bin/libribasim.dll#; s#ribasim/lib"#ribasim/bin"#' .env && cat .env
       - name: MODFLOW 6 + MetaSWAP onder Wine
-        run: pixi run -e dev pytest -q --durations=5 tests/test_imod_coupler/test_modstrip.py tests/test_imod_coupler/test_metamod.py
+        run: pixi run -e dev pytest -q --durations=5 -n 3 tests/test_imod_coupler/test_modstrip.py tests/test_imod_coupler/test_metamod.py
