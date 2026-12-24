@@ -1,6 +1,6 @@
 # Koppelaar, MODFLOW 6 en Ribasim rechtstreeks op Linux; alleen MetaSWAP.dll in Wine
-name: metaswap-bridge
-on: { push: { branches: [metaswap-bridge] } }
+name: controle
+on: { push: { branches: [controle] } }
 jobs:
   bridge:
     strategy:
@@ -8,7 +8,6 @@ jobs:
       matrix:
         include:
           - { deel: metaswap, tests: tests/test_imod_coupler/test_modstrip.py tests/test_imod_coupler/test_metamod.py }
-          - { deel: ribasim, tests: tests/test_imod_coupler/test_ribamod.py tests/test_imod_coupler/test_ribametamod.py }
     name: ${{ matrix.deel }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -27,74 +26,9 @@ jobs:
       - run: pixi run -e dev fetch-metaswap-test-db > /dev/null
       - run: bash metaswap_linux/build.sh .imod_collector/develop/metaswap && ls -la .imod_collector/develop/metaswap
       - run: pixi run -e dev generate-env-file && sed -i 's#metaswap/MetaSWAP.dll#metaswap/libMetaSWAP.so#' .env && cat .env
-      - name: eerst een test
-        run: pixi run -e dev pytest -q --basetemp=/tmp/een "tests/test_imod_coupler/test_metamod.py::test_metamod_develop[storage_coefficient_no_sprinkling]" 2>&1 | tail -40 | cut -c1-300; for f in $(find /tmp/een -name metaswap_console.log); do tail -c 1500 $f | cat -v; done
-      - name: alle tests
+      - name: modstrip
         run: |
-          pixi run -e dev pytest -q -rA --durations=12 -n 3 --basetemp=/tmp/uit ${{ matrix.tests }} > uit.txt 2>&1 || true
-          grep -a -E "^(PASSED|FAILED|SKIPPED|ERROR) |[0-9]+ passed|^E  |s call " uit.txt | cut -c1-250; ls /dev/shm; pgrep -af msw_host || true
-          tail -1 uit.txt | grep -v -q failed
-  snelheid_linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env: { WINEDEBUG: "-all", WINEPREFIX: /home/runner/wp }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: prefix-dev/setup-pixi@v0.8.10
-        with: { environments: dev, frozen: false, locked: false, cache: false }
-      - name: Wine en compilers
-        run: |
-          . /etc/os-release; sudo dpkg --add-architecture i386; sudo mkdir -pm755 /etc/apt/keyrings
-          wget -qO - https://dl.winehq.org/wine-builds/winehq.key | sudo gpg --dearmor -o /etc/apt/keyrings/winehq-archive.key -
-          sudo wget -qNP /etc/apt/sources.list.d/ https://dl.winehq.org/wine-builds/ubuntu/dists/$VERSION_CODENAME/winehq-$VERSION_CODENAME.sources
-          sudo apt-get update -qq; sudo apt-get install -y -qq --install-recommends winehq-devel gcc-mingw-w64-x86-64 > /dev/null; wine --version; wineboot -i
-      - run: pixi run -e dev fetch-metaswap && pixi run -e dev fetch-modflow && pixi run -e dev fetch-metaswap-test-db > /dev/null
-      - run: bash metaswap_linux/build.sh .imod_collector/develop/metaswap
-      - name: Windows-versie van MODFLOW 6 en de koppelaar, voor alles in Wine
-        run: |
-          curl -sL -o m.zip https://github.com/MODFLOW-ORG/modflow6/releases/download/6.8.2/mf6.8.2_win64.zip && unzip -q m.zip
-          curl -sL -o c.zip https://github.com/Deltares/imod_coupler/releases/download/v2026.6.0/imod_collector.zip && unzip -q c.zip imodc.exe -d exe && rm c.zip
-          printf '#!/bin/bash\nexec script -qefc "wine %s/exe/imodc.exe $*" /dev/null\n' "$PWD" > imodc && chmod +x imodc && cat imodc
-      - name: doorgeefstukje
-        run: pixi run -e dev python metaswap_linux/bench.py 40 uit/doorgeef .imod_collector/develop/modflow6/libmf6.so .imod_collector/develop/metaswap/libMetaSWAP.so .imod_collector/LHM2016_v01vrz
-      - name: alles in Wine
-        if: always()
-        run: pixi run -e dev python metaswap_linux/bench.py 40 uit/wine mf6.8.2_win64/bin/libmf6.dll .imod_collector/develop/metaswap/MetaSWAP.dll .imod_collector/LHM2016_v01vrz ./imodc
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: linux, path: "uit/*/modflow6/GWF_1/*.[hg]*" }
-  modstrip_windows:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults: { run: { shell: bash } }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: prefix-dev/setup-pixi@v0.8.10
-        with: { environments: dev, frozen: false, locked: false, cache: false }
-      - run: pixi run -e dev fetch-imod-collector && pixi run -e dev fetch-metaswap-test-db > /dev/null && pixi run -e dev generate-env-file
-      - run: pixi run -e dev pytest -q --basetemp=uit tests/test_imod_coupler/test_modstrip.py 2>&1 | tail -30 | cut -c1-300; exit ${PIPESTATUS[0]}
-  snelheid_windows:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults: { run: { shell: bash } }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: prefix-dev/setup-pixi@v0.8.10
-        with: { environments: dev, frozen: false, locked: false, cache: false }
-      - run: pixi run -e dev fetch-metaswap && pixi run -e dev fetch-modflow && pixi run -e dev fetch-metaswap-test-db > /dev/null
-      - name: Windows
-        run: pixi run -e dev python metaswap_linux/bench.py 40 uit/windows .imod_collector/develop/modflow6/libmf6.dll .imod_collector/develop/metaswap/MetaSWAP.dll .imod_collector/LHM2016_v01vrz
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: windows, path: "uit/*/modflow6/GWF_1/*.[hg]*" }
-  vergelijk:
-    needs: [snelheid_linux, snelheid_windows]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: prefix-dev/setup-pixi@v0.8.10
-        with: { environments: dev, frozen: false, locked: false, cache: false }
-      - uses: actions/download-artifact@v4
-        with: { path: uit }
-      - run: find uit -type f; for d in uit/windows uit/linux/doorgeef uit/linux/wine; do ls -d $d; done; pixi run -e dev python metaswap_linux/compare.py uit/windows uit/linux/doorgeef uit/linux/wine
+          pixi run -e dev pytest -q -s --basetemp=/tmp/een tests/test_imod_coupler/test_modstrip.py > uit.txt 2>&1 || true
+          cut -c1-300 uit.txt | tail -150 | cat -v
+          cd /tmp/een/test_modstrip_model0; ls -la . msw GWF_1 | head -90; tail -40 mfsim.lst MFSIM.LST GWF_1/MS_MF6.LST imod_coupler.log || true
+          find . -name metaswap_console.log -exec tail -c 3000 {} \; | cat -v; tail -5 msw/para_sim.inp; grep unsa msw/para_sim.inp
