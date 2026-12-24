@@ -46,6 +46,13 @@ msw = fixture_metaswap.metaswap_model(times, area, active, dis, "./unsat_databas
 msw.simulation_settings["unsa_svat_path"] = database
 msw.pop("sprinkling")
 
+# showers and dry days, more rain in the east, so that the groundwater level really moves
+rain = np.random.RandomState(1).gamma(0.3, 25.0, len(times))
+meteo = msw["meteo_grid"].dataset
+east = xr.DataArray(np.linspace(0.5, 1.5, len(x)), {"x": x}, ("x",))
+meteo["precipitation"] = (meteo["precipitation"] * xr.DataArray(rain, {"time": times}, ("time",)) * east).transpose("time", "y", "x")
+meteo["evapotranspiration"] = meteo["evapotranspiration"] * 0.2
+
 coupling = MetaModDriverCoupling(mf6_model="GWF_1", mf6_recharge_package="rch_msw")
 MetaMod(msw, sim, coupling_list=[coupling]).write(
     out, modflow6_dll=mf6lib, metaswap_dll=mswlib, metaswap_dll_dependency=mswlib.parent

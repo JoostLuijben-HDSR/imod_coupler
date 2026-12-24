@@ -63,6 +63,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: linux, path: "uit/*/modflow6/GWF_1/*.[hg]*" }
+  modstrip_windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - run: pixi run -e dev fetch-imod-collector && pixi run -e dev fetch-metaswap-test-db > /dev/null && pixi run -e dev generate-env-file
+      - run: pixi run -e dev pytest -q --basetemp=uit tests/test_imod_coupler/test_modstrip.py 2>&1 | tail -30 | cut -c1-300; exit ${PIPESTATUS[0]}
   snelheid_windows:
     runs-on: windows-latest
     timeout-minutes: 45

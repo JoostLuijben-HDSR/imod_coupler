@@ -12,6 +12,8 @@ def heads(folder):
 
 ref = heads(sys.argv[1])
 print(sys.argv[1], dict(ref.sizes), "min", float(ref.min()), "max", float(ref.max()), "nan", int(ref.isnull().sum()))
+top = ref.isel(layer=0)
+print("largest change in time in one cell", float((top.max("time") - top.min("time")).max()), "m")
 for folder in sys.argv[2:]:
     h = heads(folder)
     print(folder, "nan", int(h.isnull().sum()), f"largest difference {float(abs(h - ref).max()):.3e} m")
