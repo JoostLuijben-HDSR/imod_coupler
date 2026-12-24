@@ -4,6 +4,7 @@ name: linux-proef
 on: { workflow_dispatch: {}, push: { branches: [linux-proef] } }
 jobs:
   native:
+    if: ${{ !contains(github.event.head_commit.message, 'Wine only') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -31,7 +32,7 @@ jobs:
       - name: nieuwste Wine
         run: |
           . /etc/os-release; echo $VERSION_CODENAME; sudo dpkg --add-architecture i386; sudo mkdir -pm755 /etc/apt/keyrings
-          sudo wget -qO /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key
+          wget -qO - https://dl.winehq.org/wine-builds/winehq.key | sudo gpg --dearmor -o /etc/apt/keyrings/winehq-archive.key -
           sudo wget -qNP /etc/apt/sources.list.d/ https://dl.winehq.org/wine-builds/ubuntu/dists/$VERSION_CODENAME/winehq-$VERSION_CODENAME.sources
           sudo apt-get update -qq; sudo apt-get install -y -qq --install-recommends winehq-devel > /dev/null; wine --version; wineboot -i
       - name: officiele Windows-uitgave ophalen
