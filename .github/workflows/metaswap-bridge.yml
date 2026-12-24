@@ -12,7 +12,7 @@ jobs:
     name: ${{ matrix.deel }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env: { WINEDEBUG: "-all", WINEPREFIX: /home/runner/wp }
+    env: { WINEDEBUG: "-all", WINEPREFIX: /home/runner/wp, WINEDLLOVERRIDES: "winedbg.exe=d" }
     steps:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.8.10
@@ -34,3 +34,57 @@ jobs:
           pixi run -e dev pytest -q -rA --durations=12 -n 3 --basetemp=/tmp/uit ${{ matrix.tests }} > uit.txt 2>&1 || true
           grep -a -E "^(PASSED|FAILED|SKIPPED|ERROR) |[0-9]+ passed|^E  |s call " uit.txt | cut -c1-250; ls /dev/shm; pgrep -af msw_host || true
           tail -1 uit.txt | grep -v -q failed
+  snelheid_linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env: { WINEDEBUG: "-all", WINEPREFIX: /home/runner/wp }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - name: Wine en compilers
+        run: |
+          . /etc/os-release; sudo dpkg --add-architecture i386; sudo mkdir -pm755 /etc/apt/keyrings
+          wget -qO - https://dl.winehq.org/wine-builds/winehq.key | sudo gpg --dearmor -o /etc/apt/keyrings/winehq-archive.key -
+          sudo wget -qNP /etc/apt/sources.list.d/ https://dl.winehq.org/wine-builds/ubuntu/dists/$VERSION_CODENAME/winehq-$VERSION_CODENAME.sources
+          sudo apt-get update -qq; sudo apt-get install -y -qq --install-recommends winehq-devel gcc-mingw-w64-x86-64 > /dev/null; wine --version; wineboot -i
+      - run: pixi run -e dev fetch-metaswap && pixi run -e dev fetch-modflow && pixi run -e dev fetch-metaswap-test-db > /dev/null
+      - run: bash metaswap_linux/build.sh .imod_collector/develop/metaswap
+      - name: Windows-versie van MODFLOW 6 en de koppelaar, voor alles in Wine
+        run: |
+          curl -sL -o m.zip https://github.com/MODFLOW-ORG/modflow6/releases/download/6.8.2/mf6.8.2_win64.zip && unzip -q m.zip
+          curl -sL -o c.zip https://github.com/Deltares/imod_coupler/releases/download/v2026.6.0/imod_collector.zip && unzip -q c.zip imodc.exe -d exe && rm c.zip
+          printf '#!/bin/bash\nexec script -qefc "wine %s/exe/imodc.exe $*" /dev/null\n' "$PWD" > imodc && chmod +x imodc && cat imodc
+      - name: doorgeefstukje
+        run: pixi run -e dev python metaswap_linux/bench.py 40 uit/doorgeef .imod_collector/develop/modflow6/libmf6.so .imod_collector/develop/metaswap/libMetaSWAP.so .imod_collector/LHM2016_v01vrz
+      - name: alles in Wine
+        if: always()
+        run: pixi run -e dev python metaswap_linux/bench.py 40 uit/wine mf6.8.2_win64/bin/libmf6.dll .imod_collector/develop/metaswap/MetaSWAP.dll .imod_collector/LHM2016_v01vrz ./imodc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: linux, path: "uit/*/modflow6/GWF_1/*.[hg]*" }
+  snelheid_windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - run: pixi run -e dev fetch-metaswap && pixi run -e dev fetch-modflow && pixi run -e dev fetch-metaswap-test-db > /dev/null
+      - name: Windows
+        run: pixi run -e dev python metaswap_linux/bench.py 40 uit/windows .imod_collector/develop/modflow6/libmf6.dll .imod_collector/develop/metaswap/MetaSWAP.dll .imod_collector/LHM2016_v01vrz
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows, path: "uit/*/modflow6/GWF_1/*.[hg]*" }
+  vergelijk:
+    needs: [snelheid_linux, snelheid_windows]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.10
+        with: { environments: dev, frozen: false, locked: false, cache: false }
+      - uses: actions/download-artifact@v4
+        with: { path: uit }
+      - run: find uit -type f; for d in uit/windows uit/linux/doorgeef uit/linux/wine; do ls -d $d; done; pixi run -e dev python metaswap_linux/compare.py uit/windows uit/linux/doorgeef uit/linux/wine
