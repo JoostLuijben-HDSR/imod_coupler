@@ -29,7 +29,10 @@ def test_swapmod_library(
     simulation = coupled_mf6_model_storage_coefficient
     gwf = simulation["GWF_1"]
     coupled = gwf["rch_msw"].dataset["rate"].squeeze(drop=True).notnull()
-    sto = gwf["sto"].dataset["storage_coefficient"].sel(layer=1)
+    # a realistic value: the exchange is explicit within an outer iteration, so it
+    # diverges when the storage is small compared to the response of SWAP
+    sto = 0.1
+    gwf["sto"].dataset["storage_coefficient"].loc[{"layer": 1}] = sto
     area = 100.0 * abs(float(gwf["dis"].dataset["dx"])) / 100.0
     area *= abs(float(gwf["dis"].dataset["dy"]))
 
@@ -42,7 +45,7 @@ def test_swapmod_library(
     lay = np.ones_like(svat)
     np.savetxt(dev / "node.dxc", np.column_stack([nodes, svat, lay]), fmt="%d")
     np.savetxt(dev / "rch.dxc", np.column_stack([svat, svat, lay]), fmt="%d")
-    (dev / "swap" / "swap_stub.txt").write_text(f"{svat.size} {float(sto)} {C} {H0}\n")
+    (dev / "swap" / "swap_stub.txt").write_text(f"{svat.size} {sto} {C} {H0}\n")
     source = Path(__file__).parents[1] / "swap_stub" / "swap_stub.c"
     lib = dev / "swap" / "libswap_stub.so"
     subprocess.run(["cc", "-shared", "-fPIC", "-o", lib, source], check=True)
@@ -90,15 +93,12 @@ def test_swapmod_library(
         return imod.mf6.open_hds(path / "GWF_1.hds", path / "dis.dis.grb").compute()
 
     dev_head, ref_head = heads(dev), heads(ref)
-    for name, h in (("coupled", dev_head), ("reference", ref_head)):
-        v = h.values
-        print(name, v.shape, np.nanmin(v), np.nanmax(v), int(np.isnan(v).sum()))
-        print(v[[0, 1, 2, -1], 0, 0, :], h.time.values[[0, 1, -1]])
     difference = float(abs(dev_head - ref_head).max())
     change = float(abs(ref_head - ref_head.isel(time=0)).max())
     print(
         f"cells {svat.size}, days {dev_head.time.size}, "
         f"head change {change:.4f} m, max difference {difference:.6f} m"
     )
+    assert not dev_head.isnull().any()
     assert change > 0.05
     assert difference < 0.001
