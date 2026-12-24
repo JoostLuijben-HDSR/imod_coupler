@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.8.10
         with: { environments: dev, frozen: false, locked: false, cache: false }
-      - run: pixi run -e dev fetch-imod-collector > /dev/null && pixi run -e dev fetch-metaswap-test-db > /dev/null && pixi run -e dev generate-env-file && sed -i "s#[^=' ]*metaswap/MetaSWAP.dll#$PWD/metaswap_python/metaswap.py#" .env && cat .env
+      - run: pixi run -e dev fetch-imod-collector > /dev/null && pixi run -e dev fetch-metaswap-test-db > /dev/null && pixi run -e dev generate-env-file && sed -i "s#[^=' \"]*metaswap/MetaSWAP.dll#$PWD/metaswap_python/metaswap.py#" .env && cat .env
       - name: tests of iMOD Coupler with the Python version (tests that read output files of MetaSWAP will fail)
         run: |
           pixi run -e dev pytest -q -rA -n 4 --basetemp=/tmp/uit tests/test_imod_coupler/test_metamod.py > uit.txt 2>&1 || true
