@@ -1,34 +1,16 @@
 # Proef op een eigen fork: draait iMOD Coupler op Linux?
 # 1) native: MODFLOW 6 (.so) + Ribasim (.so)   2) wine: MetaSWAP.dll onder Wine
 name: linux-proef
-on: { workflow_dispatch: {}, push: { branches: [linux-proef] } }
+on: { workflow_dispatch: {}, push: { branches: [linux-proef, wine-netcdf] } }
 jobs:
-  native:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: prefix-dev/setup-pixi@v0.8.10
-        with: { environments: dev, frozen: false, locked: false, cache: false }
-      - name: oude en nieuwe schrijfwijze van de map op Linux
-        run: mkdir -p Modflow6 && python3 -c "from pathlib import Path; print('oud', Path('.' + chr(92) + 'Modflow6').is_dir(), 'nieuw', Path('Modflow6').is_dir())"
-      - run: pixi run -e dev fetch-modflow
-      - run: pixi run -e dev fetch-ribasim
-      - run: pixi run -e dev generate-env-file && cat .env
-      - name: primod
-        run: pixi run -e dev pytest -q tests/test_primod
-      - name: MODFLOW 6 en Ribasim op Linux
-        if: always()
-        run: pixi run -e dev pytest -q -rA tests/test_imod_coupler/test_mf6_wrapper.py tests/test_imod_coupler/test_ribamod.py tests/test_imod_coupler/test_config.py tests/test_imod_coupler/test_mapping.py tests/test_imod_coupler/test_exchange_collector.py
   wine:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - deel: metaswap
-            tests: tests/test_imod_coupler/test_modstrip.py tests/test_imod_coupler/test_metamod.py
-          - deel: ribasim
-            tests: tests/test_imod_coupler/test_ribamod.py tests/test_imod_coupler/test_ribametamod.py
+          - { deel: basis, lock: "BEST_EFFORT", uit: "/tmp/uit" }
+          - { deel: zonder_vergrendeling, lock: "FALSE", uit: "/tmp/uit" }
+          - { deel: z_schijf, lock: "BEST_EFFORT", uit: "Z:" }
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env: { WINEDEBUG: "-all", WINEPREFIX: /home/runner/wp }
@@ -59,5 +41,11 @@ jobs:
           pixi run -e dev generate-env-file "$PWD/imodc"
           sed -i 's#libmf6.so#libmf6.dll#; s#ribasim/lib/libribasim.so#ribasim/bin/libribasim.dll#; s#ribasim/lib"#ribasim/bin"#' .env && cat .env
       - name: ${{ matrix.deel }} onder Wine
-        run: pixi run -e dev pytest -q -rA --durations=5 -n 3 ${{ matrix.tests }} 2>&1 | grep -a -v -E 'it/s|%\|' | tail -n 3000
-        shell: bash -eo pipefail {0}
+        env: { HDF5_USE_FILE_LOCKING: "${{ matrix.lock }}" }
+        run: |
+          mkdir -p /tmp/uit
+          # het pad in de logging-instelling met of zonder schijfletter
+          if [ "${{ matrix.uit }}" = "Z:" ]; then sed -i 's#"output_dir": str(self.output_dir)#"output_dir": "Z:" + str(self.output_dir)#' tests/test_imod_coupler/test_ribametamod.py; git diff --stat; fi
+          pixi run -e dev pytest -q --basetemp=/tmp/uit/t "tests/test_imod_coupler/test_ribametamod.py::test_ribametamod_bucket" > uit.txt 2>&1 || true
+          sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' uit.txt | grep -a -E "Error|error|Errno|\.nc|passed|failed|terminated" | cut -c1-300 | tail -40
+          find /tmp/uit -name "*.nc" | head; grep -r output_dir /tmp/uit/t --include=logging.toml | head -2
