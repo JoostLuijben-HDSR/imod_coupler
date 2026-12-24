@@ -52,10 +52,12 @@ jobs:
           exec script -qefc "wine $PWD/.imod_collector/develop/imodc.exe \$*" /dev/null
           EOF
           cat imodc; chmod +x imodc && ./imodc --version
+          # netCDF zoekt /tmp op de C-schijf van Wine
+          rm -rf $WINEPREFIX/drive_c/tmp; ln -s /tmp $WINEPREFIX/drive_c/tmp
       - run: pixi run -e dev fetch-metaswap-test-db
       - run: |
           pixi run -e dev generate-env-file "$PWD/imodc"
           sed -i 's#libmf6.so#libmf6.dll#; s#ribasim/lib/libribasim.so#ribasim/bin/libribasim.dll#; s#ribasim/lib"#ribasim/bin"#' .env && cat .env
       - name: ${{ matrix.deel }} onder Wine
-        run: pixi run -e dev pytest -q -rA --durations=5 -n 3 ${{ matrix.tests }} 2>&1 | tail -n 400
+        run: pixi run -e dev pytest -q -rA --durations=5 -n 3 ${{ matrix.tests }} 2>&1 | grep -a -v -E 'it/s|%\|' | tail -n 3000
         shell: bash -eo pipefail {0}
