@@ -4,9 +4,6 @@ version = "0.1.0"
 channels = ["conda-forge"]
 platforms = ["win-64", "linux-64"]
 
-[system-requirements]
-linux = "4.4.0"
-
 [tasks]
 # Build
 build-imod-coupler = "rm -rf dist && pyinstaller --onefile imod_coupler/__main__.py --name imodc"
@@ -24,20 +21,21 @@ scipy = "*"
 tomli = "*"
 tomli-w = "*"
 xmipy = "*"
-ribasim = "=2026.1.1"
+imod = "=1.2.0"
+ribasim = "=2026.2.0"
 
 [pypi-dependencies]
-ribasim_testmodels = { git = "https://github.com/Deltares/Ribasim.git", tag = "v2026.1.1", subdirectory = "python/ribasim_testmodels" }
+ribasim_testmodels = { git = "https://github.com/Deltares/Ribasim.git", tag = "v2026.2.0", subdirectory = "python/ribasim_testmodels" }
 imod_coupler = { path = ".", editable = true }
 primod = { path = "pre-processing", editable = true }
 pyinstaller = "*" # Use pypi version instead of condforge due to issues with the AV
-ribasim = "==2026.1.1"
-imod={ git = "https://github.com/Deltares/imod-python.git"}
+ribasim = "==2026.2.0"
+# imod={ git = "https://github.com/Deltares/imod-python.git"}
 
 [feature.common.tasks]
 # Fetch binaries
-fetch-ribasim = { cmd = "python scripts/download_ribasim.py 2026.1.1 ./.imod_collector/develop/ribasim", cwd="." }
-fetch-modflow = { cmd = "python scripts/download_modflow.py 6.7.0 ./.imod_collector/develop/modflow6", cwd="." }
+fetch-ribasim = { cmd = "python scripts/download_ribasim.py 2026.2.0 ./.imod_collector/develop/ribasim", cwd="." }
+fetch-modflow = { cmd = "python scripts/download_modflow.py 6.8.2 ./.imod_collector/develop/modflow6", cwd="." }
 fetch-metaswap = "aws s3 cp s3://metaswap/releases/r2410 ./.imod_collector/develop/metaswap --recursive --no-sign-request --endpoint-url https://s3.deltares.nl --no-verify-ssl"
 fetch-metaswap-test-db = "aws s3 cp s3://metaswap/db/LHM2016_v01vrz ./.imod_collector/LHM2016_v01vrz --recursive --no-sign-request --endpoint-url https://s3.deltares.nl --no-verify-ssl"
 
@@ -108,6 +106,8 @@ update = "pixi update --json | pixi-diff-to-markdown > diff.md"
 dvc = "*"
 dvc-s3 = "*"
 rioxarray = "*"
+xugrid = "*"
+bottleneck = "*"  # Not automatically shipped with xarray anymore
 
 [feature.user-acceptance.tasks]
 pull_lhm_db = { cmd = "aws s3 cp s3://metaswap/db/LHM2018_v02vae_BOFEK2020.zip ./LHM2018_v02vae_BOFEK2020.zip --no-sign-request --endpoint-url https://s3.deltares.nl --no-verify-ssl", cwd = "tests/data/user_acceptance" }

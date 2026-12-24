@@ -227,12 +227,18 @@ class RibaMetaMod(Driver):
             )
         )
         for package_name, coupled_node in coupled_passive_nodes.items():
+            self.coupled_ribasim_basins[coupled_node["basin_index"]] = 1
             # q mf6 -> exchange balance
             self.couplings[package_name] = MemoryExchange(
                 ptr_a=self.mf6.packages[package_name].q_estimate,
                 ptr_b=self.exchange_balance.demands[package_name],
                 ptr_a_index=coupled_node["bound_index"],
                 ptr_b_index=coupled_node["basin_index"],
+                # Reverse MF6's sign: a negative DRN flux is positive drainage
+                # from the surface-water perspective.
+                ptr_b_conversion=np.full_like(
+                    self.exchange_balance.demands[package_name], -1.0
+                ),
                 exchange_logger=self.exchange_logger,
                 label=package_name + "_exchange_demand",
                 exchange_operator="sum",

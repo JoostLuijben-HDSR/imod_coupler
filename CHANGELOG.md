@@ -5,8 +5,13 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- The tasks `fetch-modflow` and `fetch-ribasim` download the Linux binaries on
+  Linux
 
 ### Fixed
+- Fix the working directories in the `.toml` file written by `primod.MetaMod`,
+  these contained backslashes and could not be found on Linux
+- Fix conflict between the HDF5 libraries of netCDF4 and Ribasim on Linux
 
 ### Changed
 
