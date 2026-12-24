@@ -1,4 +1,5 @@
 import concurrent
+import multiprocessing
 import subprocess
 import sys
 from collections.abc import Callable
@@ -25,8 +26,11 @@ def run_coupler_function(imod_coupler_exec_devel: Path) -> Callable[[Path], None
 
         def run_coupler_debug(file: Path) -> None:
             # Start the coupler in a separate process. This avoids dll unloading issues
-            # when the dll crashes.
-            executor = concurrent.futures.ProcessPoolExecutor(max_workers=1)
+            # when the dll crashes. Use spawn on all platforms, a forked process
+            # would inherit the libraries that are loaded by pytest.
+            executor = concurrent.futures.ProcessPoolExecutor(
+                max_workers=1, mp_context=multiprocessing.get_context("spawn")
+            )
             try:
                 future = executor.submit(_run_coupler_worker, file)
                 future.result()
