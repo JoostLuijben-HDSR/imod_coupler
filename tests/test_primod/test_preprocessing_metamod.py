@@ -244,11 +244,11 @@ def test_metamod_write_toml(prepared_msw_model, coupled_mf6_model, tmp_path):
             "kernels": {
                 "modflow6": {
                     "dll": "./modflow6.dll",
-                    "work_dir": f".\\{coupled_models._modflow6_model_dir}",
+                    "work_dir": coupled_models._modflow6_model_dir,
                 },
                 "metaswap": {
                     "dll": "./metaswap.dll",
-                    "work_dir": f".\\{coupled_models._metaswap_model_dir}",
+                    "work_dir": coupled_models._metaswap_model_dir,
                     "dll_dep_dir": "./metaswap",
                 },
             },

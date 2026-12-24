@@ -2,7 +2,6 @@ import abc
 from pathlib import Path
 from typing import Any
 
-import netCDF4 as nc
 import numpy as np
 import tomli
 from numpy.typing import NDArray
@@ -24,6 +23,10 @@ class NetcdfExchangeLogger(AbstractExchange):
     name: str
 
     def __init__(self, name: str, output_dir: Path, properties: dict[str, Any]):
+        # Import here, so HDF5 is only loaded when it is needed. On Linux it
+        # otherwise conflicts with the HDF5 library that Ribasim ships.
+        import netCDF4 as nc
+
         if not (Path.is_dir(output_dir)):
             Path.mkdir(output_dir)
         output_file = Path.joinpath(output_dir, name + ".nc")

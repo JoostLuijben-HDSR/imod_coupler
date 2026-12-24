@@ -158,11 +158,11 @@ class MetaMod(CoupledModel, MetaModMixin):
                 "kernels": {
                     "modflow6": {
                         "dll": str(modflow6_dll),
-                        "work_dir": f".\\{self._modflow6_model_dir}",
+                        "work_dir": self._modflow6_model_dir,
                     },
                     "metaswap": {
                         "dll": str(metaswap_dll),
-                        "work_dir": f".\\{self._metaswap_model_dir}",
+                        "work_dir": self._metaswap_model_dir,
                         "dll_dep_dir": str(metaswap_dll_dependency),
                     },
                 },

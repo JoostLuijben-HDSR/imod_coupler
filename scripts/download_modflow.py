@@ -1,6 +1,7 @@
 import argparse
 import io
 import shutil
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -9,9 +10,10 @@ import zipfile
 def download_modflow(version: str, output_dir: str) -> None:
     tempdir = tempfile.mkdtemp()
 
-    url = f"https://github.com/MODFLOW-ORG/modflow6/releases/download/{version}/mf{version}_win64.zip"
+    platform = "win64" if sys.platform == "win32" else "linux"
+    url = f"https://github.com/MODFLOW-ORG/modflow6/releases/download/{version}/mf{version}_{platform}.zip"
     zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(url).read())).extractall(tempdir)
-    shutil.move(tempdir + f"/mf{version}_win64/bin/", output_dir)
+    shutil.move(tempdir + f"/mf{version}_{platform}/bin/", output_dir)
 
 
 if __name__ == "__main__":

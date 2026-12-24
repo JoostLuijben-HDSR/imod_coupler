@@ -52,7 +52,7 @@ def dump_test(tmp_path_dev: Path, tmp_path_reg: Path):
 
 def mf6_output_files(path: Path) -> tuple[Path, Path, Path, Path]:
     """return paths to Modflow 6 output files"""
-    path_mf6 = path / "Modflow6" / "GWF_1"
+    path_mf6 = path / "modflow6" / "GWF_1"
 
     return (
         path_mf6 / "GWF_1.hds",
@@ -63,7 +63,7 @@ def mf6_output_files(path: Path) -> tuple[Path, Path, Path, Path]:
 
 
 def msw_output_files(path: Path) -> Path:
-    path_msw = path / "MetaSWAP"
+    path_msw = path / "metaswap"
 
     return path_msw / "msw" / "csv" / "tot_svat_per.csv"
 
@@ -103,7 +103,9 @@ def assert_sprinkling_fluxes(metaswap_dir, cbcfile, grbfile, model_case, metamod
     has_sprinkling_point = pytest_cases.matches_tag_query(
         model_case, has_tag="sprinkling_point"
     )
-    msw_sprinkling_fluxes = imod.idf.open(metaswap_dir / "bdgPsgw" / "bdgPsgw*.idf")
+    msw_sprinkling_fluxes = imod.idf.open(
+        metaswap_dir / "bdgPsgw" / "bdgPsgw*.[iI][dD][fF]"
+    )
     mf6_sprinking_fluxes = imod.mf6.open_cbc(cbcfile, grbfile)["wel_wells_msw"]
     # msw extraction in layer 1.
     msw_sprinkling_fluxes = msw_sprinkling_fluxes.sel(layer=1, drop=True).compute()
@@ -115,7 +117,7 @@ def assert_sprinkling_fluxes(metaswap_dir, cbcfile, grbfile, model_case, metamod
     # Test if selection resulted in right shape
     assert msw_sprinkling_fluxes.shape == mf6_sprinking_fluxes.shape
     # Test if fluxes abstracted from MODFLOW 6 are precipitated on MetaSWAP consistently.
-    cell_area = imod.idf.open(metaswap_dir / "bdgPsgw" / "area*.idf").squeeze()
+    cell_area = imod.idf.open(metaswap_dir / "bdgPsgw" / "area*.[iI][dD][fF]").squeeze()
     msw_sprinkling_fluxes_m3 = msw_sprinkling_fluxes * cell_area * -1
     # Sum along the spatial dimensions (y and x) to compare fluxes as
     # timeseries.
@@ -243,10 +245,11 @@ def test_metamod_develop(
 
     # Test if MetaSWAP output written
     metaswap_dir = tmp_path_dev / "metaswap"
+    n_idf = len(list(metaswap_dir.glob("*/*.[iI][dD][fF]")))
     if dbot_active:
-        assert len(list(metaswap_dir.glob("*/*.idf"))) == 2928  # longer runtime
+        assert n_idf == 2928  # longer runtime
     else:
-        assert len(list(metaswap_dir.glob("*/*.idf"))) == 1704
+        assert n_idf == 1704
 
     # Test if Modflow6 output written
     headfile, cbcfile, grbfile, _ = mf6_output_files(tmp_path_dev)
