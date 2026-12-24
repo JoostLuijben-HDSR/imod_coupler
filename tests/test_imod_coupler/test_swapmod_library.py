@@ -90,6 +90,10 @@ def test_swapmod_library(
         return imod.mf6.open_hds(path / "GWF_1.hds", path / "dis.dis.grb").compute()
 
     dev_head, ref_head = heads(dev), heads(ref)
+    for name, h in (("coupled", dev_head), ("reference", ref_head)):
+        v = h.values
+        print(name, v.shape, np.nanmin(v), np.nanmax(v), int(np.isnan(v).sum()))
+        print(v[[0, 1, 2, -1], 0, 0, :], h.time.values[[0, 1, -1]])
     difference = float(abs(dev_head - ref_head).max())
     change = float(abs(ref_head - ref_head.isel(time=0)).max())
     print(
