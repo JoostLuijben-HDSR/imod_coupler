@@ -417,6 +417,8 @@ def dag(t, gewas, regen, etref, qinfmax=1., micro=0.001, crun=1., stappen=1, gif
     if "pm" in gewas:
         waar, *pm = gewas["pm"]
         mogelijk = [np.where(waar, a / stappen, v) for a, v in zip(pm, mogelijk)]
+    if "grens" in gewas:                                              # zou een nat blad minder dan 0,1 mm per dag verdampen, dan verdampt het gewas niet
+        mogelijk[0] = np.where(mogelijk[1] * stappen < gewas["grens"], 0., mogelijk[0])
     gift, uit_kolom = vol(gift) / stappen, vol(uit_kolom)
     dt = 1 / stappen
     uit = {k: np.zeros(n) for k in ("Eic", "Tpot", "Tact", "Ebs", "Epd", "qrun", "qinf", "Ebspot")}

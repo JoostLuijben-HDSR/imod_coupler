@@ -232,6 +232,8 @@ def gewas_van_dag(m, dag):
     g = {k: f[k][vg, dag] for k in ("cover", "lai", "fT", "fEic", "fEbs", "fEpd")}
     if m["rutter"]:
         g["cap"], g["fmin"] = f["cap"][vg, dag] * 1000, l["fmin"]
+    else:                                                              # precies 0,1 telt bij weerrasters als te weinig en bij een weerstation niet (afronding)
+        g["grens"] = .1 - 1e-6 if "P" in m["weer"] else .1 + 1e-6
     g["cofab"] = l["cofab"]
     c = m["schaal"]["c"]
     g["feddes"], g["krit"] = (l["p3h"] * c, l["p3l"] * c, l["p4"] * c, l["hoog"], l["laag"]), l["kritd"]

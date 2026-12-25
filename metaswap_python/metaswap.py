@@ -7,6 +7,7 @@ Los te gebruiken:
     m.prepare_time_step(1.); m.solve(); ... ; m.finalize_time_step()
 In iMOD Coupler: zet bij [driver.kernels.metaswap] dll = "metaswap.py", zie LEESMIJ.md.
 """
+import atexit
 import csv
 import datetime
 import os
@@ -51,6 +52,8 @@ class MetaSwap:
         self.kies = lees_keuze(m)
         self.per_svat, self.niet_rond = [], [0, 0., ""]               # keren dat een kolom niet rond kwam, de grootste fout (mm) en de dag
         self.rasters = U.begin(m)
+        self.af = False
+        atexit.register(self.finalize)                                 # iMOD Coupler roept finalize met Ribasim erbij niet aan
 
     def begin(self):
         m, h = self.model, self.hoogte()
@@ -193,9 +196,15 @@ class MetaSwap:
         if eerste:
             self.onder, self.boven = np.zeros(len(x)), np.full(len(x), np.inf)
             self.breed = np.full((2, len(x)), np.inf)                  # hoe ver onder en boven uit elkaar lagen, een en twee rondes terug
+            self.beste = np.full(len(x), np.inf), x                    # kleinste fout tot nu toe en de waarde die daarbij hoort
         self.onder, self.boven = np.where(f > 0, np.maximum(self.onder, x), self.onder), np.where(f < 0, np.minimum(self.boven, x), self.boven)
-        mis = self.onder >= self.boven                                 # buurkolommen veranderden ook: opnieuw insluiten
-        self.onder, self.boven = np.where(mis, 0., self.onder), np.where(mis, np.inf, self.boven)
+        fout = abs(f) * dh
+        # buurkolommen veranderden ook, dus het antwoord ligt niet meer tussen onder en boven: opnieuw insluiten
+        mis = (self.onder >= self.boven) | ((self.boven - self.onder < 1e-3 * x) & (fout > KLAAR))
+        self.onder, self.boven = np.where(mis, np.where(f > 0, x, 0.), self.onder), np.where(mis, np.where(f < 0, x, np.inf), self.boven)
+        self.breed[:, mis] = np.inf
+        beter = fout <= self.beste[0] * 1.5                            # een oude waarde telt steeds minder, want de buren veranderen ook
+        self.beste = np.where(beter, fout, self.beste[0] * 1.5), np.where(beter, x, self.beste[1])
         y = nieuw
         if not eerste:
             vx, vf = self.vorige
@@ -208,8 +217,8 @@ class MetaSwap:
         midden = np.where(np.isfinite(self.boven), (self.onder + np.minimum(self.boven, 1e3)) / 2, nieuw)
         y = np.where(buiten, midden, y)
         self.vorige = x, f
-        klaar = (abs(f) * dh < KLAAR) & (self.ronde > self.model["dempen"])      # iterur1 uit para_sim.inp
-        return np.where(klaar, x, y)
+        klaar = (fout < KLAAR) & (self.ronde > self.model["dempen"])      # iterur1 uit para_sim.inp
+        return np.where(klaar, x, y if self.ronde < LAATSTE else self.beste[1])
 
     def finalize_solve(self, component_id=0):
         pass
@@ -250,6 +259,9 @@ class MetaSwap:
 
     def finalize(self):
         """Schrijft de resultaten naar de map msw_python naast de invoer."""
+        if self.af:
+            return
+        self.af = True
         if self.niet_rond[0]:
             print("Let op: %d keer kwam een kolom niet rond met MODFLOW (meer dan 1 mm, dat telt een dag later mee). Grootste: %.1f mm op %s. "
                   "Zet OUTER_MAXIMUM hoger of OUTER_DVCLOSE lager." % tuple(self.niet_rond), flush=True)
