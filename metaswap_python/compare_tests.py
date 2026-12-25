@@ -1,4 +1,5 @@
 """usage: compare_tests.py <folder with the dll> <folder with the Python version>; heads and exchanges with Ribasim of all tests in both folders"""
+import hashlib
 import sys
 from pathlib import Path
 
@@ -8,7 +9,13 @@ import xarray as xr
 
 
 def models(folder):
-    return {d.parent.name: d for d in Path(folder).rglob("develop") if d.is_dir()}
+    """pytest shortens the names, so models are recognised by their name and their input files"""
+    found = {}
+    for d in Path(folder).rglob("develop"):
+        if d.is_dir():
+            files = [f for p in ("metaswap/scap_svat.inp", "metaswap/area_svat.inp", "metaswap/mod2svat.inp", "modflow6/*/sto.sto") for f in sorted(d.glob(p))]
+            found[d.parent.name + " " + hashlib.md5(b"".join(f.read_bytes() for f in files)).hexdigest()[:4]] = d
+    return found
 
 
 def heads(file):

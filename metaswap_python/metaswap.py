@@ -49,7 +49,7 @@ class MetaSwap:
         self.datum = datetime.date(jaar, 1, 1) + datetime.timedelta(days=int(td))
         self.t, self.totaal, self.dagen = None, {p: np.zeros(m["n"]) for p in POSTEN}, []
         self.kies = lees_keuze(m)
-        self.per_svat = []
+        self.per_svat, self.niet_rond = [], [0, 0., ""]               # keren dat een kolom niet rond kwam, de grootste fout (mm) en de dag
         self.rasters = U.begin(m)
 
     def begin(self):
@@ -222,6 +222,10 @@ class MetaSwap:
         f = self.flux
         f["qmodf"], f["nul"] = t["qmodf"] * 1000, np.zeros(m["n"])
         f["decStot"] = f["ETact"] + f["qrun"] - f["P"] - f["Psgw"] - f["Pssw"] - f["qmodf"]      # afname van het water in de kolom
+        fout = abs(t["fout"]) * 1000
+        if fout.max() > 1:
+            aantal, grootste, dag = self.niet_rond
+            self.niet_rond = [aantal + int((fout > 1).sum())] + ([fout.max(), self.datum.isoformat()] if fout.max() > grootste else [grootste, dag])
         if self.rasters:
             U.dag(self.rasters, self.datum, self.flux, self.toestand)
         for p in POSTEN:
@@ -246,6 +250,9 @@ class MetaSwap:
 
     def finalize(self):
         """Schrijft de resultaten naar de map msw_python naast de invoer."""
+        if self.niet_rond[0]:
+            print("Let op: %d keer kwam een kolom niet rond met MODFLOW (meer dan 1 mm, dat telt een dag later mee). Grootste: %.1f mm op %s. "
+                  "Zet OUTER_MAXIMUM hoger of OUTER_DVCLOSE lager." % tuple(self.niet_rond), flush=True)
         map_ = os.path.join(self.working_directory, "msw_python")
         os.makedirs(map_, exist_ok=True)
         with open(os.path.join(map_, "gebied_per_dag.csv"), "w", newline="") as f:

@@ -70,6 +70,13 @@ jobs:
       - name: difference between the dll and the Python version
         if: runner.os == 'Windows'
         run: pixi run -e dev python metaswap_python/compare_tests.py uit_dll uit_python
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: ribasim-tests
+          path: |
+            uit_dll/**/test_ribametamod_*/develop/**
+            !uit_dll/**/bdg*/**
   large:
     runs-on: ubuntu-latest
     timeout-minutes: 90
