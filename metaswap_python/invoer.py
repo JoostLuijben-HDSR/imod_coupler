@@ -102,10 +102,12 @@ def lees_model(map_, db=None):
     r = velden(pad("svat2swnr_roff.inp"), {"svat": (1, 10, None), "micro": (21, 28, .001), "crun": (29, 36, 1.)}) if pad("svat2swnr_roff.inp") else None
     m["micro"], m["crun"] = (per_svat(r, "micro", .001), per_svat(r, "crun", 1.)) if r else (np.full(n, .001), np.ones(n))
     if pad("uscl_svat.inp") and os.path.getsize(pad("uscl_svat.inp")):
-        u = velden(pad("uscl_svat.inp"), {"svat": (1, 10, None), "a": (11, 18, 1.), "b": (19, 26, 1.), "c": (27, 34, 1.)})
+        u = velden(pad("uscl_svat.inp"), {"svat": (1, 10, None), "a": (11, 18, 1.), "b": (19, 26, 1.), "c": (27, 34, 1.), "leem": (35, 42, 0.)})
         m["schaal"] = {k: per_svat(u, k, 1.) for k in "abc"}      # vocht, doorlatendheid, druk van het gewas
+        m["leem"] = per_svat(u, "leem", 0.)                       # diepte van een slecht doorlatende laag (m)
+        m["leem"] = np.where(m["leem"] > 0, m["leem"], np.inf)
     else:
-        m["schaal"] = {k: np.ones(n) for k in "abc"}
+        m["schaal"], m["leem"] = {k: np.ones(n) for k in "abc"}, np.full(n, np.inf)
     lees_gewassen(m, pad)
     lees_beregening(m, pad)
     lees_begin(m, pad)

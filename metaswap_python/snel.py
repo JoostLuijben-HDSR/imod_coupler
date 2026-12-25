@@ -62,9 +62,10 @@ def los(tabellen, r, u, waarde):
     """Zoek x waarbij de som van de tabellen (S-lagen, min q) gelijk is aan waarde. De som daalt met x; zoeken door halveren."""
     def som(k):
         b, t = r * NX + k, 0.
-        for tabel, teken in tabellen:
-            a = tabel.take(b)
-            t = t + teken * (a + u * (tabel.take(b + NX, mode="clip") - a))
+        for tabel, teken, *extra in tabellen:                         # extra: zoveel rijen verder staat de tabel voor deze kolommen
+            c = b + extra[0] * NX if extra else b
+            a = tabel.take(c)
+            t = t + teken * (a + u * (tabel.take(c + NX, mode="clip") - a))
         return t - 1e-13 * k
     k = np.zeros(len(r), np.int64)
     for stap in (16, 8, 4, 2, 1):
@@ -76,9 +77,10 @@ def los(tabellen, r, u, waarde):
     return X[k] + 2 * np.clip((a - waarde) / np.where(d > 0, d, 1.), 0., 1.)
 
 
-def klaar(bodems, nr, pf, h, diepste=5.):
+def klaar(bodems, nr, pf, h, diepste=5., leem=None):
     """bodems = lijst uit bodem.lees_bodem (een tabel per bodem en worteldiepte), nr = nummer in die lijst per kolom, pf = begin-pF, h = beginstand (m).
-    diepste = diepste grondwaterstand (m onder maaiveld) die in de som kan voorkomen; bepaalt het aantal lagen."""
+    diepste = diepste grondwaterstand (m onder maaiveld) die in de som kan voorkomen; bepaalt het aantal lagen.
+    leem = diepte van een slecht doorlatende laag per kolom (m): staat het grondwater dieper, dan stijgt er geen water op."""
     nr, h = np.asarray(nr), np.array(h, float)
     n = len(nr)
     plat = lambda T: np.concatenate([b.ravel() for b in T]).astype(float)
@@ -104,6 +106,10 @@ def klaar(bodems, nr, pf, h, diepste=5.):
         k, f = knoop(x_van(t["p"][a]))
         t["s"][a] = punt2(t["S"][a], t["basis"] + i, u, k, f)
     blok = max(BLOK, -(-n // os.cpu_count()))
+    if leem is not None and np.isfinite(leem).any():                  # tweede stel fluxen zonder opstijgend water
+        t["leem"], t["rijen"] = np.asarray(leem, float), len(t["q"]) // NX
+        t["q"] = np.concatenate([t["q"], np.minimum(t["q"], 0.)])
+    t["dicht"] = np.zeros(n, np.int64)
     t["blokken"] = [slice(a, min(a + blok, n)) for a in range(0, n, blok)]
     t["pool"] = ThreadPoolExecutor(os.cpu_count())
     return t
@@ -201,6 +207,9 @@ def intern(t, b, voeding):
     zr, h = t["zr"][b], t["g"][b]
     i, u = plek(h)
     r, q = t["basis"][b] + i, t["q"]
+    if "leem" in t:
+        t["dicht"][b] = np.where(-h > t["leem"][b], t["rijen"], 0)
+    e = t["dicht"][b]
     S0, S1 = t["S"][:2]
     s = t["s"][:, b].copy()
     laag = np.where(-h <= zr, 1, np.where(-h <= zr + t["laag2"][b], 2, 3 + np.searchsorted(t["onder"][:-1], -h)))
@@ -215,18 +224,18 @@ def intern(t, b, voeding):
         nieuw = vol - np.where(vast[k], voor_, na_)
         s[1, k] += s[0, k] - nieuw
         s[0, k] = nieuw
-    x1 = los(((S0, 1), (q, -1)), r, u, s[0] + voeding)
-    q1 = punt2(q, r, u, *knoop(x1))
-    x2 = los(((S1, 1), (q, -1)), r, u, s[1] - q1)
-    q2 = punt2(q, r, u, *knoop(x2))
+    x1 = los(((S0, 1), (q, -1, e)), r, u, s[0] + voeding)
+    q1 = punt2(q, r + e, u, *knoop(x1))
+    x2 = los(((S1, 1), (q, -1, e)), r, u, s[1] - q1)
+    q2 = punt2(q, r + e, u, *knoop(x2))
     soort = np.zeros(len(h), np.int8)
     m = np.flatnonzero((laag > 1) & ((x1 > x_van(t["p"][1, b])) | vast))       # wortelzone droger dan laag 2: samen oplossen
     if len(m):
         rm, um, s0, s1, v = r[m], u[m], s[0][m], s[1][m], voeding[m]
-        xa = los(((S0, 1), (S1, 1), (q, -1)), rm, um, s0 + s1 + v)
+        xa = los(((S0, 1), (S1, 1), (q, -1, e[m])), rm, um, s0 + s1 + v)
         xb = xa.copy()
         ka = knoop(xa)
-        qb = punt2(q, rm, um, *ka)
+        qb = punt2(q, rm + e[m], um, *ka)
         qa = punt2(S0, rm, um, *ka) - s0 - v
         soort[m] = 1
         d = np.flatnonzero((qa > 0) & (qb < 0) & (schuif[m] < 1))                       # onderin zakt water weg: geen nalevering tot evenwicht
@@ -247,11 +256,11 @@ def intern(t, b, voeding):
         if k > 2 and not len(m):
             break
         rm, um, S = r[m], u[m], t["S"][k]
-        x[k][m] = los(((S, 1), (q, -1)), rm, um, s[k][m] - qo[m])
+        x[k][m] = los(((S, 1), (q, -1, e[m])), rm, um, s[k][m] - qo[m])
         xl[m] = np.where(laag[m] > 2, x[k][m], xl[m])
-        qo[m] = punt2(q, rm, um, *knoop(x[k][m]))
+        qo[m] = punt2(q, rm + e[m], um, *knoop(x[k][m]))
     t["laag"][b], t["soort"][b], t["schuif"][b] = laag, soort, 0
-    t["hulp"][:, b] = i, u, punt2(q, r, u, *knoop(xl)), ev, punt2(S0, r, u, *knoop(x1))
+    t["hulp"][:, b] = i, u, punt2(q, r + e, u, *knoop(xl)), ev, punt2(S0, r, u, *knoop(x1))
 
 
 def voorraad(t, b, h_nieuw):
@@ -281,7 +290,8 @@ def voorraad(t, b, h_nieuw):
         l, rm = laag[m] - 1, r[m] + a
         x = t["x"][:, b][l, m]
         ka, fa = knoop(x)
-        half = los(((t["q"], -1),), rm, 0., -(q0[m] + punt(t["q"], rm, ka, fa)) / 2)
+        rq = rm + t["dicht"][b][m]
+        half = los(((t["q"], -1),), rq, 0., -(q0[m] + punt(t["q"], rq, ka, fa)) / 2)
         xn = np.maximum(x, np.where(x > ev[m], x_van(np.minimum(-GW[j[m] + a] + zr[m] / 2, -1e-3)), half))
         kb, fb = knoop(xn)
         for k in range(len(s)):

@@ -13,6 +13,8 @@ def models(folder):
 
 def heads(file):
     raw = np.fromfile(file, np.uint8)
+    if not len(raw):
+        return np.zeros(0)
     ncol, nrow = raw[40:48].view("<i4")
     h = raw.reshape(-1, 52 + 8 * ncol * nrow)[:, 52:].copy().view("<f8")
     h[abs(h) > 1e20] = np.nan
@@ -27,7 +29,7 @@ for name in sorted(a):
         g = b[name] / f.relative_to(a[name])
         x = heads(f)
         y = heads(g) if g.exists() else np.zeros(0)
-        if x.shape != y.shape:
+        if x.shape != y.shape or not len(x):
             print(f"{name}: no complete heads, {x.shape} {y.shape}")
             continue
         d = abs(x - y)[~np.isnan(x)] * 100

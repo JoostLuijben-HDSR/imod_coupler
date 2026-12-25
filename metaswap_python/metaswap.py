@@ -20,7 +20,7 @@ import invoer as I
 import snel as S
 import uitvoer as U
 
-KLAAR, LAATSTE = 5e-5, 15       # kolom is klaar als de waterbalans binnen 0,05 mm klopt; na zoveel rondes verandert er niets meer
+KLAAR, LAATSTE = 5e-5, 25       # kolom is klaar als de waterbalans binnen 0,05 mm klopt; na zoveel rondes verandert er niets meer
 POSTEN = ("P", "Eic", "Epd", "Ebs", "Tact", "Tpot", "qrun", "Psgw", "Pssw", "qinf", "aanvulling")
 TOESTAND = ("h", "plas", "op", "fout", "blad", "ep", "ea", "s", "p", "nr", "gewas", "wacht", "tegoed", "qmodf")
 
@@ -56,7 +56,7 @@ class MetaSwap:
         m, h = self.model, self.hoogte()
         dag = self.datum.timetuple().tm_yday
         x = m["begin_pf"]
-        self.t = S.klaar(m["tabellen"], I.tabel_van_dag(m, dag), x, h, max(5., -h.min()))
+        self.t = S.klaar(m["tabellen"], I.tabel_van_dag(m, dag), x, h, max(5., -h.min()), m["leem"])
         self.t["plas"][:] = np.minimum(np.maximum(h, 0.), m["micro"]) * 1000      # staat het water boven maaiveld, dan begint de plas vol tot de drempel
         if self.opp:                                                              # met oppervlaktewater begint ook de rest van de plas vol
             self.t["op"][:] = np.maximum(h, 0.) * 1000
@@ -192,6 +192,7 @@ class MetaSwap:
         x, f, eerste = self.sc, nieuw - self.sc, self.ronde == 2
         if eerste:
             self.onder, self.boven = np.zeros(len(x)), np.full(len(x), np.inf)
+            self.breed = np.full((2, len(x)), np.inf)                  # hoe ver onder en boven uit elkaar lagen, een en twee rondes terug
         self.onder, self.boven = np.where(f > 0, np.maximum(self.onder, x), self.onder), np.where(f < 0, np.minimum(self.boven, x), self.boven)
         mis = self.onder >= self.boven                                 # buurkolommen veranderden ook: opnieuw insluiten
         self.onder, self.boven = np.where(mis, 0., self.onder), np.where(mis, np.inf, self.boven)
@@ -200,7 +201,10 @@ class MetaSwap:
             vx, vf = self.vorige
             noemer = f - vf
             y = np.where(abs(noemer) > 1e-12, x - f * (x - vx) / np.where(abs(noemer) > 1e-12, noemer, 1.), nieuw)
-        buiten = (y <= self.onder) | (y >= self.boven)
+        breed = self.boven - self.onder
+        traag = np.isfinite(self.breed[1]) & (breed > self.breed[1] / 2)      # te weinig opgeschoten: dan gewoon halveren
+        self.breed = np.stack([breed, self.breed[0]])
+        buiten = (y <= self.onder) | (y >= self.boven) | traag
         midden = np.where(np.isfinite(self.boven), (self.onder + np.minimum(self.boven, 1e3)) / 2, nieuw)
         y = np.where(buiten, midden, y)
         self.vorige = x, f
@@ -215,7 +219,9 @@ class MetaSwap:
         h, t, m = self.hoogte(), self.t, self.model
         S.dieper(t, -h.min())
         S.na(t, h, self.sc, bool(self.opp))
-        self.flux["qmodf"] = t["qmodf"] * 1000
+        f = self.flux
+        f["qmodf"], f["nul"] = t["qmodf"] * 1000, np.zeros(m["n"])
+        f["decStot"] = f["ETact"] + f["qrun"] - f["P"] - f["Psgw"] - f["Pssw"] - f["qmodf"]      # afname van het water in de kolom
         if self.rasters:
             U.dag(self.rasters, self.datum, self.flux, self.toestand)
         for p in POSTEN:
@@ -266,7 +272,7 @@ class MetaSwap:
         z = np.load(pad)
         m = self.model
         self.datum = datetime.date.fromisoformat(str(z["datum"]))
-        self.t = S.klaar(m["tabellen"], z["nr"], 2., z["h"], S.ONDER[z["s"].shape[0] - 3])
+        self.t = S.klaar(m["tabellen"], z["nr"], 2., z["h"], S.ONDER[z["s"].shape[0] - 3], m["leem"])
         for k in TOESTAND:
             if k in z:
                 self.t[k] = z[k].copy()
